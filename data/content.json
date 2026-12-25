@@ -1,0 +1,9 @@
+{
+  "announcement": {
+    "enabled": false,
+    "title": "",
+    "text": "",
+    "level": "info"
+  },
+  "events": []
+}
