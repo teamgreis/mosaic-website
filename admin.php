@@ -1,276 +1,788 @@
 <?php
 declare(strict_types=1);
 
-$dataDir = __DIR__ . '/data';
-$dataFile = $dataDir . '/content.json';
+session_set_cookie_params([
+    'lifetime' => 0,
+    'path' => '/',
+    'httponly' => true,
+    'samesite' => 'Lax',
+    'secure' => (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off'),
+]);
+session_start();
 
-$data = [
-    'announcement' => [
-        'enabled' => false,
-        'title' => '',
-        'text' => '',
-        'level' => 'info',
-    ],
-    'events' => [],
-];
+require_once '/var/www/my_webapp__3/db_config.php';
+ensureMosaicSchema();
 
-if (is_readable($dataFile)) {
-    $raw = file_get_contents($dataFile);
-    $decoded = json_decode((string)$raw, true);
-    if (is_array($decoded)) {
-        if (isset($decoded['announcement']) && is_array($decoded['announcement'])) {
-            $data['announcement'] = array_merge($data['announcement'], $decoded['announcement']);
-        }
-        if (isset($decoded['events']) && is_array($decoded['events'])) {
-            $data['events'] = $decoded['events'];
-        }
-    }
-}
-
-$message = '';
-$error = '';
-
-function save_mosaic_data(string $dir, string $file, array $payload, string &$err): bool
-{
-    if (!is_dir($dir) && !mkdir($dir, 0750, true) && !is_dir($dir)) {
-        $err = 'Das Verzeichnis data/ konnte nicht angelegt werden. Bitte Berechtigungen prüfen.';
-        return false;
-    }
-    $json = json_encode($payload, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE);
-    if ($json === false || file_put_contents($file, $json . PHP_EOL, LOCK_EX) === false) {
-        $err = 'Die Daten konnten nicht in data/content.json gespeichert werden. Bitte Schreibrechte des Webserver-Nutzers prüfen.';
-        return false;
-    }
-    return true;
-}
-
-if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-    $action = (string)($_POST['action'] ?? '');
-
-    if ($action === 'save_announcement') {
-        $enabled = isset($_POST['announcement_enabled']);
-        $title = trim((string)($_POST['announcement_title'] ?? ''));
-        $text = trim((string)($_POST['announcement_text'] ?? ''));
-        $level = (string)($_POST['announcement_level'] ?? 'info');
-        if (!in_array($level, ['info', 'positive', 'urgent'], true)) {
-            $level = 'info';
-        }
-
-        $data['announcement'] = [
-            'enabled' => $enabled,
-            'title' => $title,
-            'text' => $text,
-            'level' => $level,
-        ];
-
-        if (save_mosaic_data($dataDir, $dataFile, $data, $error)) {
-            $message = 'Sonderankündigung gespeichert.';
-        }
-    } elseif ($action === 'add_event') {
-        $title = trim((string)($_POST['event_title'] ?? ''));
-        $date = trim((string)($_POST['event_date'] ?? ''));
-        $time = trim((string)($_POST['event_time'] ?? ''));
-        $place = trim((string)($_POST['event_place'] ?? ''));
-        $participation = trim((string)($_POST['event_participation'] ?? ''));
-        $description = trim((string)($_POST['event_description'] ?? ''));
-
-        if ($title === '') {
-            $error = 'Bitte einen Titel für den Termin oder die Aktivität angeben.';
-        } else {
-            $data['events'][] = [
-                'id' => bin2hex(random_bytes(6)),
-                'title' => $title,
-                'date' => $date,
-                'time' => $time,
-                'place' => $place,
-                'participation' => $participation,
-                'description' => $description,
-            ];
-            if (save_mosaic_data($dataDir, $dataFile, $data, $error)) {
-                $message = 'Termin / Aktivität hinzugefügt.';
-            }
-        }
-    } elseif ($action === 'delete_event') {
-        $deleteId = (string)($_POST['event_id'] ?? '');
-        $data['events'] = array_values(array_filter(
-            $data['events'],
-            static fn($item): bool => is_array($item) && (($item['id'] ?? '') !== $deleteId)
-        ));
-        if (save_mosaic_data($dataDir, $dataFile, $data, $error)) {
-            $message = 'Termin / Aktivität entfernt.';
-        }
-    }
-}
-
-function e(string $v): string
+function h(string $v): string
 {
     return htmlspecialchars($v, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
 }
 
-function has_icon_file(): bool
+function csrfToken(): string
 {
-    $p = __DIR__ . '/assets/mosaic-icon.png';
-    return is_file($p) && is_readable($p);
+    if (empty($_SESSION['csrf_token'])) {
+        $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
+    }
+    return $_SESSION['csrf_token'];
 }
 
-$ann = $data['announcement'];
+function verifyCsrf(): bool
+{
+    $token = $_POST['csrf_token'] ?? '';
+    return is_string($token) && hash_equals(csrfToken(), $token);
+}
+
+function getMeta(string $key, array $fallback): array
+{
+    $stmt = mosaicDb()->prepare("SELECT `meta_value` FROM `mosaic_meta` WHERE `meta_key` = :k LIMIT 1");
+    $stmt->execute([':k' => $key]);
+    $raw = $stmt->fetchColumn();
+    if (!is_string($raw) || $raw === '') {
+        return $fallback;
+    }
+    $decoded = json_decode($raw, true);
+    return is_array($decoded) ? array_merge($fallback, $decoded) : $fallback;
+}
+
+function setMeta(string $key, array $value): void
+{
+    $json = json_encode($value, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE);
+    $stmt = mosaicDb()->prepare(
+        "INSERT INTO `mosaic_meta` (`meta_key`, `meta_value`) VALUES (:k, :v)
+         ON DUPLICATE KEY UPDATE `meta_value` = VALUES(`meta_value`)"
+    );
+    $stmt->execute([':k' => $key, ':v' => $json !== false ? $json : '{}']);
+}
+
+function parseLinesToItems(string $raw): array
+{
+    $lines = preg_split('/\r\n|\r|\n/', trim($raw)) ?: [];
+    $items = [];
+    foreach ($lines as $line) {
+        $line = trim($line);
+        if ($line === '') {
+            continue;
+        }
+        $parts = explode('|', $line, 3);
+        $items[] = [
+            'title' => trim($parts[0] ?? ''),
+            'meta' => trim($parts[1] ?? ''),
+            'text' => trim($parts[2] ?? ''),
+        ];
+    }
+    return $items;
+}
+
+$notices = [];
+$errors = [];
+
+if (isset($_GET['logout'])) {
+    $_SESSION = [];
+    session_destroy();
+    header('Location: admin.php');
+    exit;
+}
+
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'login') {
+    if (!verifyCsrf()) {
+        $errors[] = 'Sicherheitstoken ungültig. Bitte Seite neu laden.';
+    } else {
+        $u = strtolower(trim((string) ($_POST['username'] ?? '')));
+        $p = (string) ($_POST['password'] ?? '');
+        if (!verifyDbCredentials($u, $p)) {
+            $errors[] = 'Benutzername oder Passwort ungültig (oder Account inaktiv).';
+        } else {
+            session_regenerate_id(true);
+            $_SESSION['mosaic_db_user'] = $u;
+            header('Location: admin.php');
+            exit;
+        }
+    }
+}
+
+$currentUser = $_SESSION['mosaic_db_user'] ?? null;
+$activeTab = $_GET['tab'] ?? 'calendar';
+$validTabs = ['overview', 'calendar', 'announcement', 'builder', 'settings'];
+if (!in_array($activeTab, $validTabs, true)) {
+    $activeTab = 'calendar';
+}
+
+$db = mosaicDb();
+
+if ($currentUser !== null && $_SERVER['REQUEST_METHOD'] === 'POST') {
+    $action = (string) ($_POST['action'] ?? '');
+    $activeTab = in_array($_POST['tab'] ?? '', $validTabs, true) ? (string) $_POST['tab'] : $activeTab;
+
+    if (!verifyCsrf()) {
+        $errors[] = 'Sicherheitstoken abgelaufen.';
+    } else {
+        try {
+            if ($action === 'save_announcement') {
+                setMeta('announcement', [
+                    'enabled' => !empty($_POST['ann_enabled']),
+                    'level' => in_array($_POST['ann_level'] ?? '', ['info', 'warning', 'urgent'], true) ? $_POST['ann_level'] : 'info',
+                    'title' => trim((string) ($_POST['ann_title'] ?? '')),
+                    'text' => trim((string) ($_POST['ann_text'] ?? '')),
+                    'cta_label' => trim((string) ($_POST['ann_cta_label'] ?? '')),
+                    'cta_url' => trim((string) ($_POST['ann_cta_url'] ?? '')),
+                ]);
+                $notices[] = 'Sonderankündigung gespeichert.';
+            } elseif ($action === 'save_event') {
+                $id = trim((string) ($_POST['event_id'] ?? ''));
+                $title = trim((string) ($_POST['ev_title'] ?? ''));
+                $date = trim((string) ($_POST['ev_date'] ?? ''));
+                if ($title === '' || $date === '') {
+                    $errors[] = 'Titel und Datum sind Pflichtfelder.';
+                } else {
+                    $isUpdate = ($id !== '');
+                    $eventId = $isUpdate ? $id : 'ev_' . bin2hex(random_bytes(5));
+                    $stmt = $db->prepare(
+                        "INSERT INTO `mosaic_events` (`id`, `title`, `event_date`, `start_time`, `end_time`, `location`, `category`, `description`)
+                         VALUES (:id, :title, :ev_date, :st, :et, :loc, :cat, :desc)
+                         ON DUPLICATE KEY UPDATE
+                           `title` = VALUES(`title`),
+                           `event_date` = VALUES(`event_date`),
+                           `start_time` = VALUES(`start_time`),
+                           `end_time` = VALUES(`end_time`),
+                           `location` = VALUES(`location`),
+                           `category` = VALUES(`category`),
+                           `description` = VALUES(`description`)"
+                    );
+                    $stmt->execute([
+                        ':id' => $eventId,
+                        ':title' => $title,
+                        ':ev_date' => $date,
+                        ':st' => trim((string) ($_POST['ev_start'] ?? '')),
+                        ':et' => trim((string) ($_POST['ev_end'] ?? '')),
+                        ':loc' => trim((string) ($_POST['ev_location'] ?? '')),
+                        ':cat' => trim((string) ($_POST['ev_category'] ?? 'Offener Treff')) ?: 'Offener Treff',
+                        ':desc' => trim((string) ($_POST['ev_description'] ?? '')),
+                    ]);
+                    $notices[] = $isUpdate ? 'Termin aktualisiert.' : 'Termin gespeichert.';
+                }
+            } elseif ($action === 'delete_event') {
+                $stmt = $db->prepare("DELETE FROM `mosaic_events` WHERE `id` = :id");
+                $stmt->execute([':id' => (string) ($_POST['event_id'] ?? '')]);
+                $notices[] = 'Termin gelöscht.';
+            } elseif ($action === 'add_block') {
+                $maxOrd = (int) $db->query("SELECT COALESCE(MAX(`sort_order`), 0) FROM `mosaic_blocks`")->fetchColumn();
+                $bType = in_array($_POST['block_type'] ?? '', ['text', 'cards', 'faq'], true) ? $_POST['block_type'] : 'text';
+                $items = ($bType !== 'text') ? parseLinesToItems((string) ($_POST['block_items_raw'] ?? '')) : [];
+                $stmt = $db->prepare(
+                    "INSERT INTO `mosaic_blocks` (`id`, `sort_order`, `block_type`, `title`, `subtitle`, `body`, `items_json`, `visible`)
+                     VALUES (:id, :ord, :type, :title, :sub, :body, :items, 1)"
+                );
+                $stmt->execute([
+                    ':id' => 'blk_' . bin2hex(random_bytes(4)),
+                    ':ord' => $maxOrd + 1,
+                    ':type' => $bType,
+                    ':title' => trim((string) ($_POST['block_title'] ?? 'Neuer Abschnitt')) ?: 'Neuer Abschnitt',
+                    ':sub' => trim((string) ($_POST['block_subtitle'] ?? '')),
+                    ':body' => trim((string) ($_POST['block_body'] ?? '')),
+                    ':items' => json_encode($items, JSON_UNESCAPED_UNICODE),
+                ]);
+                $notices[] = 'Baukasten-Block hinzugefügt.';
+            } elseif ($action === 'update_block') {
+                $id = (string) ($_POST['block_id'] ?? '');
+                $curStmt = $db->prepare("SELECT `block_type`, `items_json` FROM `mosaic_blocks` WHERE `id` = :id LIMIT 1");
+                $curStmt->execute([':id' => $id]);
+                $cur = $curStmt->fetch();
+                if ($cur) {
+                    $itemsJson = isset($_POST['blk_items_raw'])
+                        ? json_encode(parseLinesToItems((string) $_POST['blk_items_raw']), JSON_UNESCAPED_UNICODE)
+                        : (string) $cur['items_json'];
+
+                    $upd = $db->prepare(
+                        "UPDATE `mosaic_blocks`
+                         SET `title` = :title, `subtitle` = :sub, `body` = :body, `items_json` = :items, `visible` = :vis
+                         WHERE `id` = :id"
+                    );
+                    $upd->execute([
+                        ':id' => $id,
+                        ':title' => trim((string) ($_POST['blk_title'] ?? '')),
+                        ':sub' => trim((string) ($_POST['blk_subtitle'] ?? '')),
+                        ':body' => trim((string) ($_POST['blk_body'] ?? '')),
+                        ':items' => $itemsJson,
+                        ':vis' => !empty($_POST['blk_visible']) ? 1 : 0,
+                    ]);
+                    $notices[] = 'Block aktualisiert.';
+                }
+            } elseif ($action === 'move_block') {
+                $id = (string) ($_POST['block_id'] ?? '');
+                $dir = (string) ($_POST['dir'] ?? 'up');
+                $all = $db->query("SELECT `id`, `sort_order` FROM `mosaic_blocks` ORDER BY `sort_order` ASC, `id` ASC")->fetchAll();
+                foreach ($all as $i => $row) {
+                    if ((string) $row['id'] === $id) {
+                        $swap = $dir === 'up' ? $i - 1 : $i + 1;
+                        if (isset($all[$swap])) {
+                            $ordA = (int) $all[$i]['sort_order'];
+                            $ordB = (int) $all[$swap]['sort_order'];
+                            if ($ordA === $ordB) {
+                                $ordA = $i + 1;
+                                $ordB = $swap + 1;
+                            }
+                            $u = $db->prepare("UPDATE `mosaic_blocks` SET `sort_order` = :o WHERE `id` = :id");
+                            $u->execute([':o' => $ordB, ':id' => $all[$i]['id']]);
+                            $u->execute([':o' => $ordA, ':id' => $all[$swap]['id']]);
+                        }
+                        break;
+                    }
+                }
+                $notices[] = 'Reihenfolge aktualisiert.';
+            } elseif ($action === 'delete_block') {
+                $stmt = $db->prepare("DELETE FROM `mosaic_blocks` WHERE `id` = :id");
+                $stmt->execute([':id' => (string) ($_POST['block_id'] ?? '')]);
+                $notices[] = 'Block entfernt.';
+            } elseif ($action === 'save_settings') {
+                $curSettings = getMeta('settings', []);
+                $p1 = trim((string) ($_POST['accent_primary'] ?? '#6e1d36'));
+                $p2 = trim((string) ($_POST['accent_secondary'] ?? '#36163b'));
+                $curSettings['site_title'] = trim((string) ($_POST['site_title'] ?? 'Mosaic – Safe Space'));
+                $curSettings['school_line'] = trim((string) ($_POST['school_line'] ?? ''));
+                $curSettings['hero_eyebrow'] = trim((string) ($_POST['hero_eyebrow'] ?? ''));
+                $curSettings['hero_title'] = trim((string) ($_POST['hero_title'] ?? ''));
+                $curSettings['hero_lead'] = trim((string) ($_POST['hero_lead'] ?? ''));
+                $curSettings['accent_primary'] = preg_match('/^#[0-9a-fA-F]{6}$/', $p1) ? $p1 : '#6e1d36';
+                $curSettings['accent_secondary'] = preg_match('/^#[0-9a-fA-F]{6}$/', $p2) ? $p2 : '#36163b';
+                $curSettings['legal_note'] = trim((string) ($_POST['legal_note'] ?? ''));
+                setMeta('settings', $curSettings);
+                $notices[] = 'Einstellungen gespeichert.';
+            }
+        } catch (Throwable $ex) {
+            $errors[] = 'Datenbankfehler beim Speichern: ' . $ex->getMessage();
+        }
+    }
+}
+
+$settings = getMeta('settings', [
+    'site_title' => 'Mosaic – Safe Space',
+    'school_line' => 'Carl-Krämer-Realschule Hilchenbach',
+    'hero_eyebrow' => 'Safe Space · Schule · Gemeinschaft',
+    'hero_title' => 'Ein geschützter Raum für dich im Schulalltag',
+    'hero_lead' => 'Im Mosaic findest du Ruhe, offene Ohren und gemeinsame Aktionen.',
+    'accent_primary' => '#6e1d36',
+    'accent_secondary' => '#36163b',
+    'legal_note' => 'Impressum & Datenschutz – Schulprojekt Mosaic (Carl-Krämer-Realschule Hilchenbach).',
+]);
+
+$announcement = getMeta('announcement', [
+    'enabled' => false,
+    'level' => 'info',
+    'title' => '',
+    'text' => '',
+    'cta_label' => '',
+    'cta_url' => '',
+]);
+
+$events = $db->query("SELECT * FROM `mosaic_events` ORDER BY `event_date` ASC, `start_time` ASC")->fetchAll();
+$blocks = $db->query("SELECT * FROM `mosaic_blocks` ORDER BY `sort_order` ASC, `id` ASC")->fetchAll();
+$userCount = (int) $db->query("SELECT COUNT(*) FROM `mosaic_users` WHERE `active` = 1")->fetchColumn();
+
+$ym = (string) ($_GET['ym'] ?? date('Y-m'));
+if (!preg_match('/^\d{4}-\d{2}$/', $ym)) {
+    $ym = date('Y-m');
+}
+$firstTs = strtotime($ym . '-01') ?: strtotime(date('Y-m-01'));
+$year = (int) date('Y', $firstTs);
+$month = (int) date('n', $firstTs);
+$daysInMonth = (int) date('t', $firstTs);
+$startWeekday = (int) date('N', $firstTs);
+$prevYm = date('Y-m', strtotime('-1 month', $firstTs));
+$nextYm = date('Y-m', strtotime('+1 month', $firstTs));
+
+$eventsByDate = [];
+foreach ($events as $ev) {
+    $eventsByDate[(string) $ev['event_date']][] = $ev;
+}
+
+$editEvent = null;
+if (!empty($_GET['edit_event'])) {
+    foreach ($events as $ev) {
+        if ((string) $ev['id'] === (string) $_GET['edit_event']) {
+            $editEvent = $ev;
+            break;
+        }
+    }
+}
 ?>
-<!DOCTYPE html>
+<!doctype html>
 <html lang="de">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Team-Admin | Mosaic</title>
-  <?php if (has_icon_file()): ?>
-    <link rel="icon" type="image/png" href="assets/mosaic-icon.png">
-  <?php endif; ?>
+  <title>Mosaic Studio – Baukasten &amp; Kalender</title>
   <link rel="stylesheet" href="assets/style.css">
+  <style>
+    :root {
+      --mosaic-wine: <?= h((string) $settings['accent_primary']) ?>;
+      --mosaic-plum: <?= h((string) $settings['accent_secondary']) ?>;
+    }
+    .studio-bar {
+      background: linear-gradient(135deg, var(--mosaic-wine), var(--mosaic-plum));
+      color: #fff;
+      padding: 16px 0;
+    }
+    .studio-tabs {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      background: #fff;
+      border: 1px solid var(--mosaic-line);
+      border-radius: 16px;
+      padding: 8px;
+      margin: 22px 0;
+    }
+    .studio-tab {
+      padding: 9px 15px;
+      border-radius: 11px;
+      text-decoration: none;
+      font-weight: 600;
+      color: var(--mosaic-muted);
+      font-size: 0.92rem;
+    }
+    .studio-tab.is-active {
+      background: var(--mosaic-wine);
+      color: #fff;
+    }
+    .field { margin-bottom: 13px; }
+    .field label { display: block; font-weight: 600; font-size: 0.88rem; margin-bottom: 5px; }
+    .field input[type="text"],
+    .field input[type="password"],
+    .field input[type="date"],
+    .field input[type="time"],
+    .field input[type="color"],
+    .field select,
+    .field textarea {
+      width: 100%;
+      padding: 9px 11px;
+      border: 1px solid #d5c7d0;
+      border-radius: 10px;
+      font-family: inherit;
+      font-size: 0.94rem;
+      background: #fff;
+    }
+    .field textarea { min-height: 88px; }
+    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 18px; }
+    .grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 14px; }
+    .notice { padding: 12px 16px; border-radius: 12px; margin-top: 16px; font-weight: 600; }
+    .notice--ok { background: #eaf7ef; color: #165b33; border: 1px solid #b7e4c7; }
+    .notice--err { background: #fdecec; color: #8c1c23; border: 1px solid #f5c2c7; }
+    .cal-admin-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 6px; margin-top: 10px; }
+    .cal-admin-cell { min-height: 76px; border: 1px solid var(--mosaic-line); border-radius: 10px; padding: 6px; background: #fff; font-size: 0.8rem; }
+    .cal-admin-cell.has-ev { border-color: var(--mosaic-wine); background: #fdf6fa; }
+    .cal-chip { display: block; background: var(--mosaic-wine); color: #fff; border-radius: 6px; padding: 2px 6px; margin-top: 3px; font-size: 0.72rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .btn-sm { padding: 6px 11px; font-size: 0.84rem; border-radius: 9px; }
+    .btn-danger { background: #fff1f2; color: #9f1239; border-color: #fecdd3; }
+  </style>
 </head>
 <body>
-  <header class="site-header">
-    <div class="container header-inner">
-      <a class="brand" href="index.php">
-        <?php if (has_icon_file()): ?>
-          <img class="brand-icon" src="assets/mosaic-icon.png" alt="Mosaic Symbol" width="34" height="34">
-        <?php endif; ?>
-        <span>Mosaic – Team-Admin</span>
-      </a>
-      <nav class="nav" aria-label="Admin-Navigation">
-        <a href="index.php">Zur Website</a>
-        <a href="#ankuedigung">Sonderankündigung</a>
-        <a href="#termine">Termine &amp; Aktivitäten</a>
-      </nav>
+<header class="studio-bar">
+  <div class="container header-inner" style="min-height:auto;">
+    <div>
+      <strong>Mosaic Studio</strong>
+      <span class="brand-sub" style="color:rgba(255,255,255,0.85);">Baukasten, Kalender &amp; Inhalte · <?= h((string) $settings['school_line']) ?></span>
     </div>
-  </header>
+    <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+      <a class="btn btn-outline-light btn-sm" href="index.php" target="_blank" rel="noopener">Live-Seite</a>
+      <?php if ($currentUser !== null): ?>
+        <span class="btn btn-outline-light btn-sm"><?= h((string) $currentUser) ?></span>
+        <a class="btn btn-outline-light btn-sm" href="?logout=1">Logout</a>
+      <?php endif; ?>
+    </div>
+  </div>
+</header>
 
-  <main class="admin-wrap">
-    <div class="container">
-      <div class="section-header">
-        <h1>Verwaltung für Projektleitung &amp; Team</h1>
-        <p>
-          Hier könnt ihr Sonderankündigungen sowie bestätigte Termine oder Workshops für die Mosaic-Seite pflegen.
-          Schützt <code>admin.php</code> über YunoHost (z. B. Permission/SSO), damit nur berechtigte Teammitglieder Zugriff haben.
-        </p>
+<main class="container" style="padding-bottom:64px;">
+  <?php foreach ($notices as $n): ?>
+    <div class="notice notice--ok"><?= h($n) ?></div>
+  <?php endforeach; ?>
+  <?php foreach ($errors as $e): ?>
+    <div class="notice notice--err"><?= h($e) ?></div>
+  <?php endforeach; ?>
+
+  <?php if ($currentUser === null): ?>
+    <div class="surface" style="max-width:420px; margin:44px auto;">
+      <h1 style="margin:0 0 6px; font-size:1.4rem; color:var(--mosaic-plum);">Team-Login</h1>
+      <p style="margin:0 0 18px; color:var(--mosaic-muted); font-size:0.92rem;">Anmeldung über die Datenbank-Tabelle <code>mosaic_users</code>.</p>
+      <form method="post">
+        <input type="hidden" name="csrf_token" value="<?= h(csrfToken()) ?>">
+        <input type="hidden" name="action" value="login">
+        <div class="field">
+          <label for="u">Benutzername</label>
+          <input id="u" name="username" type="text" required autocomplete="username" autofocus>
+        </div>
+        <div class="field">
+          <label for="p">Passwort</label>
+          <input id="p" name="password" type="password" required autocomplete="current-password">
+        </div>
+        <button class="btn" style="width:100%; justify-content:center; background:var(--mosaic-wine); color:#fff;" type="submit">Einloggen</button>
+      </form>
+    </div>
+  <?php else: ?>
+    <nav class="studio-tabs" aria-label="Studio-Bereiche">
+      <?php
+      $tabs = [
+          'overview' => 'Übersicht',
+          'calendar' => 'Kalender',
+          'announcement' => 'Ankündigung',
+          'builder' => 'Baukasten',
+          'settings' => 'Design & Texte',
+      ];
+      foreach ($tabs as $k => $lbl):
+      ?>
+        <a class="studio-tab <?= $activeTab === $k ? 'is-active' : '' ?>" href="?tab=<?= h($k) ?>"><?= h($lbl) ?></a>
+      <?php endforeach; ?>
+    </nav>
+
+    <?php if ($activeTab === 'overview'): ?>
+      <div class="grid-3">
+        <div class="surface">
+          <div style="color:var(--mosaic-muted); font-size:0.88rem;">Termine im Kalender</div>
+          <div style="font-size:2rem; font-weight:800; color:var(--mosaic-wine);"><?= count($events) ?></div>
+        </div>
+        <div class="surface">
+          <div style="color:var(--mosaic-muted); font-size:0.88rem;">Baukasten-Blöcke</div>
+          <div style="font-size:2rem; font-weight:800; color:var(--mosaic-wine);"><?= count($blocks) ?></div>
+        </div>
+        <div class="surface">
+          <div style="color:var(--mosaic-muted); font-size:0.88rem;">Aktive DB-Accounts</div>
+          <div style="font-size:2rem; font-weight:800; color:var(--mosaic-wine);"><?= $userCount ?></div>
+        </div>
       </div>
 
-      <?php if ($message !== ''): ?>
-        <div class="notice-ok" role="status"><?= e($message) ?></div>
-      <?php endif; ?>
-      <?php if ($error !== ''): ?>
-        <div class="notice-err" role="alert"><?= e($error) ?></div>
-      <?php endif; ?>
-
+    <?php elseif ($activeTab === 'calendar'): ?>
       <div class="grid-2">
-        <!-- Sonderankündigung -->
-        <section id="ankuedigung" class="card">
-          <h2>Sonderankündigung</h2>
+        <div class="surface">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+            <h2 style="margin:0; font-size:1.2rem; color:var(--mosaic-plum);"><?= h(date('F Y', $firstTs)) ?></h2>
+            <div style="display:flex; gap:6px;">
+              <a class="btn btn-sm" style="border:1px solid var(--mosaic-line);" href="?tab=calendar&amp;ym=<?= h($prevYm) ?>">←</a>
+              <a class="btn btn-sm" style="border:1px solid var(--mosaic-line);" href="?tab=calendar&amp;ym=<?= h(date('Y-m')) ?>">Heute</a>
+              <a class="btn btn-sm" style="border:1px solid var(--mosaic-line);" href="?tab=calendar&amp;ym=<?= h($nextYm) ?>">→</a>
+            </div>
+          </div>
+
+          <div class="cal-admin-grid">
+            <?php foreach (['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'] as $d): ?>
+              <div class="mini-cal-dow"><?= h($d) ?></div>
+            <?php endforeach; ?>
+            <?php for ($i = 1; $i < $startWeekday; $i++): ?>
+              <div class="cal-admin-cell mini-cal-day--muted"></div>
+            <?php endfor; ?>
+            <?php for ($day = 1; $day <= $daysInMonth; $day++):
+                $dStr = sprintf('%04d-%02d-%02d', $year, $month, $day);
+                $dayEvs = $eventsByDate[$dStr] ?? [];
+            ?>
+              <div class="cal-admin-cell <?= !empty($dayEvs) ? 'has-ev' : '' ?>">
+                <strong><?= $day ?></strong>
+                <?php foreach (array_slice($dayEvs, 0, 2) as $dev): ?>
+                  <span class="cal-chip"><?= h((string) $dev['title']) ?></span>
+                <?php endforeach; ?>
+              </div>
+            <?php endfor; ?>
+          </div>
+        </div>
+
+        <div class="surface">
+          <h2 style="margin:0 0 12px; font-size:1.2rem; color:var(--mosaic-plum);"><?= $editEvent ? 'Termin bearbeiten' : 'Neuer Termin' ?></h2>
           <form method="post">
-            <input type="hidden" name="action" value="save_announcement">
+            <input type="hidden" name="csrf_token" value="<?= h(csrfToken()) ?>">
+            <input type="hidden" name="tab" value="calendar">
+            <input type="hidden" name="action" value="save_event">
+            <input type="hidden" name="event_id" value="<?= h((string) ($editEvent['id'] ?? '')) ?>">
 
-            <div class="checkbox-row">
-              <input id="announcement_enabled" type="checkbox" name="announcement_enabled" <?= !empty($ann['enabled']) ? 'checked' : '' ?>>
-              <label for="announcement_enabled" style="margin: 0;">Sonderankündigung auf der Startseite anzeigen</label>
+            <div class="field">
+              <label for="ev_title">Titel *</label>
+              <input id="ev_title" name="ev_title" type="text" required value="<?= h((string) ($editEvent['title'] ?? '')) ?>">
             </div>
-
-            <div class="form-group">
-              <label for="announcement_level">Art des Hinweises</label>
-              <select id="announcement_level" name="announcement_level">
-                <option value="info" <?= (($ann['level'] ?? 'info') === 'info') ? 'selected' : '' ?>>Allgemeiner Hinweis</option>
-                <option value="positive" <?= (($ann['level'] ?? '') === 'positive') ? 'selected' : '' ?>>Neuigkeit</option>
-                <option value="urgent" <?= (($ann['level'] ?? '') === 'urgent') ? 'selected' : '' ?>>Wichtige Ankündigung</option>
-              </select>
+            <div class="grid-3">
+              <div class="field">
+                <label for="ev_date">Datum *</label>
+                <input id="ev_date" name="ev_date" type="date" required value="<?= h((string) ($editEvent['event_date'] ?? date('Y-m-d'))) ?>">
+              </div>
+              <div class="field">
+                <label for="ev_start">Von</label>
+                <input id="ev_start" name="ev_start" type="time" value="<?= h((string) ($editEvent['start_time'] ?? '13:15')) ?>">
+              </div>
+              <div class="field">
+                <label for="ev_end">Bis</label>
+                <input id="ev_end" name="ev_end" type="time" value="<?= h((string) ($editEvent['end_time'] ?? '14:00')) ?>">
+              </div>
             </div>
-
-            <div class="form-group">
-              <label for="announcement_title">Überschrift</label>
-              <input id="announcement_title" type="text" name="announcement_title" value="<?= e((string)($ann['title'] ?? '')) ?>" placeholder="z. B. Hinweis zum nächsten Treffen">
+            <div class="grid-2">
+              <div class="field">
+                <label for="ev_location">Ort / Raum</label>
+                <input id="ev_location" name="ev_location" type="text" value="<?= h((string) ($editEvent['location'] ?? 'Mosaic-Raum')) ?>">
+              </div>
+              <div class="field">
+                <label for="ev_category">Kategorie</label>
+                <input id="ev_category" name="ev_category" type="text" value="<?= h((string) ($editEvent['category'] ?? 'Offener Treff')) ?>">
+              </div>
             </div>
-
-            <div class="form-group">
-              <label for="announcement_text">Text</label>
-              <textarea id="announcement_text" name="announcement_text" rows="4" placeholder="Kurze, klare Information für Besucher..."><?= e((string)($ann['text'] ?? '')) ?></textarea>
+            <div class="field">
+              <label for="ev_description">Beschreibung</label>
+              <textarea id="ev_description" name="ev_description"><?= h((string) ($editEvent['description'] ?? '')) ?></textarea>
             </div>
-
-            <button class="btn btn-primary" type="submit">Ankündigung speichern</button>
+            <div style="display:flex; gap:8px; flex-wrap:wrap;">
+              <button class="btn" style="background:var(--mosaic-wine); color:#fff;" type="submit"><?= $editEvent ? 'Änderungen speichern' : 'Termin anlegen' ?></button>
+              <?php if ($editEvent): ?>
+                <a class="btn" style="border:1px solid var(--mosaic-line);" href="?tab=calendar">Abbrechen</a>
+              <?php endif; ?>
+            </div>
           </form>
-        </section>
-
-        <!-- Neuer Termin / Aktivität -->
-        <section id="termine" class="card">
-          <h2>Neuen Termin / Workshop eintragen</h2>
-          <form method="post">
-            <input type="hidden" name="action" value="add_event">
-
-            <div class="form-group">
-              <label for="event_title">Titel *</label>
-              <input id="event_title" type="text" name="event_title" required placeholder="z. B. Kreativ-Workshop">
-            </div>
-
-            <div class="form-group">
-              <label for="event_date">Datum</label>
-              <input id="event_date" type="text" name="event_date" placeholder="nur eintragen, wenn feststehend">
-            </div>
-
-            <div class="form-group">
-              <label for="event_time">Uhrzeit / Pause</label>
-              <input id="event_time" type="text" name="event_time" placeholder="z. B. 2. Pause oder feste Uhrzeit">
-            </div>
-
-            <div class="form-group">
-              <label for="event_place">Ort</label>
-              <input id="event_place" type="text" name="event_place" placeholder="z. B. Raum 106">
-            </div>
-
-            <div class="form-group">
-              <label for="event_participation">Teilnahmeinformationen (optional)</label>
-              <input id="event_participation" type="text" name="event_participation" placeholder="z. B. Freiwillig, ohne Anmeldung">
-            </div>
-
-            <div class="form-group">
-              <label for="event_description">Beschreibung</label>
-              <textarea id="event_description" name="event_description" rows="3" placeholder="Was erwartet die Teilnehmenden?"></textarea>
-            </div>
-
-            <button class="btn btn-primary" type="submit">Termin hinzufügen</button>
-          </form>
-        </section>
+        </div>
       </div>
 
-      <!-- Bestehende Termine -->
-      <section class="card" style="margin-top: 22px;">
-        <h2>Aktuell eingetragene Termine &amp; Aktivitäten</h2>
-        <?php if (empty($data['events'])): ?>
-          <p style="margin: 0; color: var(--text-muted);">Noch keine Termine eingetragen.</p>
+      <div class="surface" style="margin-top:18px;">
+        <h2 style="margin:0 0 12px; font-size:1.15rem; color:var(--mosaic-plum);">Geplante Termine</h2>
+        <?php if (empty($events)): ?>
+          <p style="margin:0; color:var(--mosaic-muted);">Noch keine Termine vorhanden.</p>
         <?php else: ?>
-          <?php foreach ($data['events'] as $ev): ?>
-            <?php if (!is_array($ev)) continue; ?>
-            <div class="event-admin-item">
-              <div>
-                <strong><?= e((string)($ev['title'] ?? 'Termin')) ?></strong><br>
-                <span style="color: var(--text-soft); font-size: 0.9rem;">
-                  <?= e(implode(' · ', array_filter([
-                      trim((string)($ev['date'] ?? '')),
-                      trim((string)($ev['time'] ?? '')),
-                      trim((string)($ev['place'] ?? '')),
-                  ]))) ?>
-                </span>
-                <?php if (trim((string)($ev['description'] ?? '')) !== ''): ?>
-                  <p style="margin: 6px 0 0 0; color: var(--text-muted);"><?= nl2br(e((string)$ev['description'])) ?></p>
-                <?php endif; ?>
-                <?php if (trim((string)($ev['participation'] ?? '')) !== ''): ?>
-                  <p style="margin: 6px 0 0 0; color: var(--text-soft); font-size: 0.88rem;">Teilnahme: <?= e((string)$ev['participation']) ?></p>
-                <?php endif; ?>
+          <?php foreach ($events as $ev): ?>
+            <div class="event-card">
+              <div class="event-top">
+                <div>
+                  <span class="tag"><?= h((string) $ev['category']) ?></span>
+                  <strong style="margin-left:6px;"><?= h((string) $ev['title']) ?></strong>
+                </div>
+                <div style="display:flex; gap:6px;">
+                  <a class="btn btn-sm" style="border:1px solid var(--mosaic-line);" href="?tab=calendar&amp;edit_event=<?= urlencode((string) $ev['id']) ?>">Bearbeiten</a>
+                  <form method="post" onsubmit="return confirm('Termin löschen?');">
+                    <input type="hidden" name="csrf_token" value="<?= h(csrfToken()) ?>">
+                    <input type="hidden" name="tab" value="calendar">
+                    <input type="hidden" name="action" value="delete_event">
+                    <input type="hidden" name="event_id" value="<?= h((string) $ev['id']) ?>">
+                    <button class="btn btn-sm btn-danger" type="submit">Löschen</button>
+                  </form>
+                </div>
               </div>
-              <form method="post" onsubmit="return confirm('Diesen Eintrag wirklich löschen?');">
-                <input type="hidden" name="action" value="delete_event">
-                <input type="hidden" name="event_id" value="<?= e((string)($ev['id'] ?? '')) ?>">
-                <button class="btn-danger" type="submit">Löschen</button>
-              </form>
+              <div style="font-size:0.88rem; color:var(--mosaic-muted);">
+                <?= h((string) $ev['event_date']) ?>
+                <?= (string) $ev['start_time'] !== '' ? ' · ' . h((string) $ev['start_time']) : '' ?>
+                <?= (string) $ev['end_time'] !== '' ? '–' . h((string) $ev['end_time']) : '' ?>
+                <?= (string) $ev['location'] !== '' ? ' · ' . h((string) $ev['location']) : '' ?>
+              </div>
             </div>
           <?php endforeach; ?>
         <?php endif; ?>
-      </section>
-    </div>
-  </main>
+      </div>
+
+    <?php elseif ($activeTab === 'announcement'): ?>
+      <div class="surface">
+        <h2 style="margin:0 0 12px; font-size:1.2rem; color:var(--mosaic-plum);">Sonderankündigung</h2>
+        <form method="post">
+          <input type="hidden" name="csrf_token" value="<?= h(csrfToken()) ?>">
+          <input type="hidden" name="tab" value="announcement">
+          <input type="hidden" name="action" value="save_announcement">
+
+          <div class="field">
+            <label style="display:inline-flex; align-items:center; gap:8px;">
+              <input type="checkbox" name="ann_enabled" <?= !empty($announcement['enabled']) ? 'checked' : '' ?>>
+              Banner auf der Startseite aktivieren
+            </label>
+          </div>
+          <div class="grid-2">
+            <div class="field">
+              <label for="ann_title">Titel</label>
+              <input id="ann_title" name="ann_title" type="text" value="<?= h((string) ($announcement['title'] ?? '')) ?>">
+            </div>
+            <div class="field">
+              <label for="ann_level">Stil</label>
+              <?php $lvl = (string) ($announcement['level'] ?? 'info'); ?>
+              <select id="ann_level" name="ann_level">
+                <option value="info" <?= $lvl === 'info' ? 'selected' : '' ?>>Info</option>
+                <option value="warning" <?= $lvl === 'warning' ? 'selected' : '' ?>>Hinweis</option>
+                <option value="urgent" <?= $lvl === 'urgent' ? 'selected' : '' ?>>Wichtig</option>
+              </select>
+            </div>
+          </div>
+          <div class="field">
+            <label for="ann_text">Text</label>
+            <textarea id="ann_text" name="ann_text"><?= h((string) ($announcement['text'] ?? '')) ?></textarea>
+          </div>
+          <div class="grid-2">
+            <div class="field">
+              <label for="ann_cta_label">Button-Beschriftung (optional)</label>
+              <input id="ann_cta_label" name="ann_cta_label" type="text" value="<?= h((string) ($announcement['cta_label'] ?? '')) ?>">
+            </div>
+            <div class="field">
+              <label for="ann_cta_url">Button-Ziel (optional)</label>
+              <input id="ann_cta_url" name="ann_cta_url" type="text" value="<?= h((string) ($announcement['cta_url'] ?? '')) ?>">
+            </div>
+          </div>
+          <button class="btn" style="background:var(--mosaic-wine); color:#fff;" type="submit">Ankündigung speichern</button>
+        </form>
+      </div>
+
+    <?php elseif ($activeTab === 'builder'): ?>
+      <div class="surface" style="margin-bottom:18px;">
+        <h2 style="margin:0 0 6px; font-size:1.2rem; color:var(--mosaic-plum);">Neuen Block hinzufügen</h2>
+        <p style="margin:0 0 14px; color:var(--mosaic-muted); font-size:0.9rem;">Für <strong>Karten</strong> oder <strong>FAQ</strong> pro Zeile schreiben: <code>Titel | Meta | Text</code></p>
+        <form method="post">
+          <input type="hidden" name="csrf_token" value="<?= h(csrfToken()) ?>">
+          <input type="hidden" name="tab" value="builder">
+          <input type="hidden" name="action" value="add_block">
+
+          <div class="grid-2">
+            <div class="field">
+              <label for="block_type">Typ</label>
+              <select id="block_type" name="block_type">
+                <option value="text">Textabschnitt</option>
+                <option value="cards">Karten-Raster</option>
+                <option value="faq">FAQ (Aufklappbar)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="block_title">Titel *</label>
+              <input id="block_title" name="block_title" type="text" required>
+            </div>
+          </div>
+          <div class="field">
+            <label for="block_subtitle">Untertitel</label>
+            <input id="block_subtitle" name="block_subtitle" type="text">
+          </div>
+          <div class="field">
+            <label for="block_body">Text</label>
+            <textarea id="block_body" name="block_body"></textarea>
+          </div>
+          <div class="field">
+            <label for="block_items_raw">Einträge für Karten / FAQ (Titel | Meta | Text)</label>
+            <textarea id="block_items_raw" name="block_items_raw"></textarea>
+          </div>
+          <button class="btn" style="background:var(--mosaic-wine); color:#fff;" type="submit">Block hinzufügen</button>
+        </form>
+      </div>
+
+      <?php foreach ($blocks as $i => $blk):
+          $decodedItems = json_decode((string) ($blk['items_json'] ?? '[]'), true);
+          $lines = [];
+          if (is_array($decodedItems)) {
+              foreach ($decodedItems as $it) {
+                  $lines[] = ($it['title'] ?? '') . ' | ' . ($it['meta'] ?? '') . ' | ' . ($it['text'] ?? '');
+              }
+          }
+      ?>
+        <div class="surface" style="margin-bottom:14px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:12px;">
+            <div>
+              <span class="tag"><?= h((string) $blk['block_type']) ?></span>
+              <strong style="margin-left:6px;"><?= h((string) $blk['title']) ?></strong>
+            </div>
+            <div style="display:flex; gap:6px;">
+              <form method="post">
+                <input type="hidden" name="csrf_token" value="<?= h(csrfToken()) ?>">
+                <input type="hidden" name="tab" value="builder">
+                <input type="hidden" name="action" value="move_block">
+                <input type="hidden" name="block_id" value="<?= h((string) $blk['id']) ?>">
+                <input type="hidden" name="dir" value="up">
+                <button class="btn btn-sm" style="border:1px solid var(--mosaic-line);" type="submit" <?= $i === 0 ? 'disabled' : '' ?>>↑</button>
+              </form>
+              <form method="post">
+                <input type="hidden" name="csrf_token" value="<?= h(csrfToken()) ?>">
+                <input type="hidden" name="tab" value="builder">
+                <input type="hidden" name="action" value="move_block">
+                <input type="hidden" name="block_id" value="<?= h((string) $blk['id']) ?>">
+                <input type="hidden" name="dir" value="down">
+                <button class="btn btn-sm" style="border:1px solid var(--mosaic-line);" type="submit" <?= $i === count($blocks) - 1 ? 'disabled' : '' ?>>↓</button>
+              </form>
+              <form method="post" onsubmit="return confirm('Block entfernen?');">
+                <input type="hidden" name="csrf_token" value="<?= h(csrfToken()) ?>">
+                <input type="hidden" name="tab" value="builder">
+                <input type="hidden" name="action" value="delete_block">
+                <input type="hidden" name="block_id" value="<?= h((string) $blk['id']) ?>">
+                <button class="btn btn-sm btn-danger" type="submit">Löschen</button>
+              </form>
+            </div>
+          </div>
+
+          <form method="post">
+            <input type="hidden" name="csrf_token" value="<?= h(csrfToken()) ?>">
+            <input type="hidden" name="tab" value="builder">
+            <input type="hidden" name="action" value="update_block">
+            <input type="hidden" name="block_id" value="<?= h((string) $blk['id']) ?>">
+
+            <div class="field">
+              <label style="display:inline-flex; align-items:center; gap:8px;">
+                <input type="checkbox" name="blk_visible" <?= !empty($blk['visible']) ? 'checked' : '' ?>>
+                Sichtbar auf Startseite
+              </label>
+            </div>
+            <div class="grid-2">
+              <div class="field">
+                <label>Titel</label>
+                <input name="blk_title" type="text" value="<?= h((string) $blk['title']) ?>">
+              </div>
+              <div class="field">
+                <label>Untertitel</label>
+                <input name="blk_subtitle" type="text" value="<?= h((string) $blk['subtitle']) ?>">
+              </div>
+            </div>
+            <div class="field">
+              <label>Text</label>
+              <textarea name="blk_body"><?= h((string) $blk['body']) ?></textarea>
+            </div>
+            <?php if ((string) $blk['block_type'] !== 'text'): ?>
+              <div class="field">
+                <label>Einträge (Titel | Meta | Text)</label>
+                <textarea name="blk_items_raw"><?= h(implode("\n", $lines)) ?></textarea>
+              </div>
+            <?php endif; ?>
+            <button class="btn btn-sm" style="background:var(--mosaic-wine); color:#fff;" type="submit">Block speichern</button>
+          </form>
+        </div>
+      <?php endforeach; ?>
+
+    <?php elseif ($activeTab === 'settings'): ?>
+      <div class="surface">
+        <h2 style="margin:0 0 12px; font-size:1.2rem; color:var(--mosaic-plum);">Design &amp; Startseiten-Texte</h2>
+        <form method="post">
+          <input type="hidden" name="csrf_token" value="<?= h(csrfToken()) ?>">
+          <input type="hidden" name="tab" value="settings">
+          <input type="hidden" name="action" value="save_settings">
+
+          <div class="grid-2">
+            <div class="field">
+              <label for="site_title">Seitentitel</label>
+              <input id="site_title" name="site_title" type="text" value="<?= h((string) $settings['site_title']) ?>">
+            </div>
+            <div class="field">
+              <label for="school_line">Schulzeile</label>
+              <input id="school_line" name="school_line" type="text" value="<?= h((string) $settings['school_line']) ?>">
+            </div>
+          </div>
+          <div class="grid-2">
+            <div class="field">
+              <label for="hero_eyebrow">Hero-Badge</label>
+              <input id="hero_eyebrow" name="hero_eyebrow" type="text" value="<?= h((string) $settings['hero_eyebrow']) ?>">
+            </div>
+            <div class="field">
+              <label for="hero_title">Hero-Überschrift</label>
+              <input id="hero_title" name="hero_title" type="text" value="<?= h((string) $settings['hero_title']) ?>">
+            </div>
+          </div>
+          <div class="field">
+            <label for="hero_lead">Hero-Einleitung</label>
+            <textarea id="hero_lead" name="hero_lead"><?= h((string) $settings['hero_lead']) ?></textarea>
+          </div>
+          <div class="grid-2">
+            <div class="field">
+              <label for="accent_primary">Primärfarbe</label>
+              <input id="accent_primary" name="accent_primary" type="color" value="<?= h((string) $settings['accent_primary']) ?>">
+            </div>
+            <div class="field">
+              <label for="accent_secondary">Sekundärfarbe</label>
+              <input id="accent_secondary" name="accent_secondary" type="color" value="<?= h((string) $settings['accent_secondary']) ?>">
+            </div>
+          </div>
+          <div class="field">
+            <label for="legal_note">Footer / Rechtlicher Hinweis</label>
+            <input id="legal_note" name="legal_note" type="text" value="<?= h((string) $settings['legal_note']) ?>">
+          </div>
+          <button class="btn" style="background:var(--mosaic-wine); color:#fff;" type="submit">Einstellungen speichern</button>
+        </form>
+      </div>
+    <?php endif; ?>
+  <?php endif; ?>
+</main>
 </body>
 </html>
