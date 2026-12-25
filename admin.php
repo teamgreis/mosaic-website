@@ -76,6 +76,7 @@ function parseLinesToItems(string $raw): array
     return $items;
 }
 
+$db = mosaicDb();
 $notices = [];
 $errors = [];
 
@@ -104,13 +105,29 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'login
 }
 
 $currentUser = $_SESSION['mosaic_db_user'] ?? null;
+
+// JSON-Snapshot-Export für angemeldete Team-Mitglieder
+if ($currentUser !== null && ($_GET['export'] ?? '') === 'json') {
+    $snapshot = [
+        'exported_at' => date('c'),
+        'schema_version' => mosaicGetSchemaVersion($db),
+        'meta' => $db->query("SELECT `meta_key`, `meta_value` FROM `mosaic_meta`")->fetchAll(),
+        'events' => $db->query("SELECT * FROM `mosaic_events`")->fetchAll(),
+        'blocks' => $db->query("SELECT * FROM `mosaic_blocks`")->fetchAll(),
+        'break_duty' => $db->query("SELECT * FROM `mosaic_break_duty`")->fetchAll(),
+        'slides' => $db->query("SELECT * FROM `mosaic_slides`")->fetchAll(),
+    ];
+    header('Content-Type: application/json; charset=utf-8');
+    header('Content-Disposition: attachment; filename="mosaic-backup-' . date('Y-m-d-His') . '.json"');
+    echo json_encode($snapshot, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE);
+    exit;
+}
+
 $activeTab = $_GET['tab'] ?? 'calendar';
-$validTabs = ['overview', 'calendar', 'announcement', 'builder', 'settings', 'team'];
+$validTabs = ['overview', 'calendar', 'teachers', 'monitors', 'announcement', 'builder', 'settings', 'team', 'system'];
 if (!in_array($activeTab, $validTabs, true)) {
     $activeTab = 'calendar';
 }
-
-$db = mosaicDb();
 
 if ($currentUser !== null && $_SERVER['REQUEST_METHOD'] === 'POST') {
     $action = (string) ($_POST['action'] ?? '');
@@ -167,6 +184,66 @@ if ($currentUser !== null && $_SERVER['REQUEST_METHOD'] === 'POST') {
                 $stmt = $db->prepare("DELETE FROM `mosaic_events` WHERE `id` = :id");
                 $stmt->execute([':id' => (string) ($_POST['event_id'] ?? '')]);
                 $notices[] = 'Termin gelöscht.';
+            } elseif ($action === 'add_duty') {
+                $person = trim((string) ($_POST['person_name'] ?? ''));
+                $dutyDate = trim((string) ($_POST['duty_date'] ?? date('Y-m-d')));
+                if ($person === '' || $dutyDate === '') {
+                    $errors[] = 'Bitte Datum und Name (Lehrkraft / Person) angeben.';
+                } else {
+                    $stmt = $db->prepare(
+                        "INSERT INTO `mosaic_break_duty` (`id`, `duty_date`, `break_slot`, `person_name`, `person_role`, `room_or_area`, `notes`)
+                         VALUES (:id, :d, :slot, :name, :role, :room, :notes)"
+                    );
+                    $stmt->execute([
+                        ':id' => 'brk_' . bin2hex(random_bytes(5)),
+                        ':d' => $dutyDate,
+                        ':slot' => trim((string) ($_POST['break_slot'] ?? '1. Pause')) ?: '1. Pause',
+                        ':name' => $person,
+                        ':role' => trim((string) ($_POST['person_role'] ?? 'Lehrkraft')) ?: 'Lehrkraft',
+                        ':room' => trim((string) ($_POST['room_or_area'] ?? 'Mosaic-Raum')) ?: 'Mosaic-Raum',
+                        ':notes' => trim((string) ($_POST['notes'] ?? '')),
+                    ]);
+                    $notices[] = 'Pausen-/Lehrer-Eintrag gespeichert.';
+                }
+            } elseif ($action === 'delete_duty') {
+                $stmt = $db->prepare("DELETE FROM `mosaic_break_duty` WHERE `id` = :id");
+                $stmt->execute([':id' => (string) ($_POST['duty_id'] ?? '')]);
+                $notices[] = 'Eintrag entfernt.';
+            } elseif ($action === 'add_slide') {
+                $maxOrd = (int) $db->query("SELECT COALESCE(MAX(`sort_order`), 0) FROM `mosaic_slides`")->fetchColumn();
+                $title = trim((string) ($_POST['slide_title'] ?? ''));
+                if ($title === '') {
+                    $errors[] = 'Bitte einen Titel für die Monitor-Folie angeben.';
+                } else {
+                    $dur = max(4, min(120, (int) ($_POST['slide_duration'] ?? 12)));
+                    $aud = in_array($_POST['slide_audience'] ?? 'both', ['both', 'public', 'teachers'], true)
+                        ? (string) $_POST['slide_audience']
+                        : 'both';
+                    $stmt = $db->prepare(
+                        "INSERT INTO `mosaic_slides` (`id`, `sort_order`, `title`, `badge`, `body`, `image_url`, `duration_sec`, `audience`, `visible`)
+                         VALUES (:id, :ord, :title, :badge, :body, :img, :dur, :aud, 1)"
+                    );
+                    $stmt->execute([
+                        ':id' => 'sld_' . bin2hex(random_bytes(4)),
+                        ':ord' => $maxOrd + 1,
+                        ':title' => $title,
+                        ':badge' => trim((string) ($_POST['slide_badge'] ?? 'Info')) ?: 'Info',
+                        ':body' => trim((string) ($_POST['slide_body'] ?? '')),
+                        ':img' => trim((string) ($_POST['slide_image'] ?? '')),
+                        ':dur' => $dur,
+                        ':aud' => $aud,
+                    ]);
+                    $notices[] = 'Monitor-Folie hinzugefügt.';
+                }
+            } elseif ($action === 'toggle_slide') {
+                $sid = (string) ($_POST['slide_id'] ?? '');
+                $stmt = $db->prepare("UPDATE `mosaic_slides` SET `visible` = IF(`visible` = 1, 0, 1) WHERE `id` = :id");
+                $stmt->execute([':id' => $sid]);
+                $notices[] = 'Sichtbarkeit der Folie geändert.';
+            } elseif ($action === 'delete_slide') {
+                $stmt = $db->prepare("DELETE FROM `mosaic_slides` WHERE `id` = :id");
+                $stmt->execute([':id' => (string) ($_POST['slide_id'] ?? '')]);
+                $notices[] = 'Monitor-Folie gelöscht.';
             } elseif ($action === 'add_block') {
                 $maxOrd = (int) $db->query("SELECT COALESCE(MAX(`sort_order`), 0) FROM `mosaic_blocks`")->fetchColumn();
                 $bType = in_array($_POST['block_type'] ?? '', ['text', 'cards', 'faq'], true) ? $_POST['block_type'] : 'text';
@@ -253,7 +330,7 @@ if ($currentUser !== null && $_SERVER['REQUEST_METHOD'] === 'POST') {
             } elseif ($action === 'add_user') {
                 $newUser = strtolower(trim((string) ($_POST['new_username'] ?? '')));
                 $newPass = (string) ($_POST['new_password'] ?? '');
-                $newRole = in_array($_POST['new_role'] ?? '', ['admin', 'editor'], true) ? (string) $_POST['new_role'] : 'editor';
+                $newRole = in_array($_POST['new_role'] ?? '', ['admin', 'editor', 'teacher'], true) ? (string) $_POST['new_role'] : 'editor';
                 if ($newUser === '' || strlen($newPass) < 8) {
                     $errors[] = 'Benutzername angeben und Passwort mit mindestens 8 Zeichen wählen.';
                 } else {
@@ -266,7 +343,7 @@ if ($currentUser !== null && $_SERVER['REQUEST_METHOD'] === 'POST') {
                         ':h' => password_hash($newPass, PASSWORD_DEFAULT),
                         ':r' => $newRole,
                     ]);
-                    $notices[] = 'Team-Account angelegt.';
+                    $notices[] = 'Team-/Lehrer-Account angelegt.';
                 }
             } elseif ($action === 'toggle_user') {
                 $uid = (int) ($_POST['user_id'] ?? 0);
@@ -283,6 +360,9 @@ if ($currentUser !== null && $_SERVER['REQUEST_METHOD'] === 'POST') {
                         $notices[] = 'Account-Status aktualisiert.';
                     }
                 }
+            } elseif ($action === 'run_migrations') {
+                runMosaicMigrations($db);
+                $notices[] = 'Migrationen geprüft (Schema-Version ' . mosaicGetSchemaVersion($db) . ').';
             }
         } catch (Throwable $ex) {
             $errors[] = 'Datenbankfehler beim Speichern: ' . $ex->getMessage();
@@ -312,8 +392,11 @@ $announcement = getMeta('announcement', [
 
 $events = $db->query("SELECT * FROM `mosaic_events` ORDER BY `event_date` ASC, `start_time` ASC")->fetchAll();
 $blocks = $db->query("SELECT * FROM `mosaic_blocks` ORDER BY `sort_order` ASC, `id` ASC")->fetchAll();
+$duties = $db->query("SELECT * FROM `mosaic_break_duty` ORDER BY `duty_date` DESC, `break_slot` ASC, `person_name` ASC")->fetchAll();
+$slides = $db->query("SELECT * FROM `mosaic_slides` ORDER BY `sort_order` ASC, `id` ASC")->fetchAll();
 $users = $db->query("SELECT `id`, `username`, `role`, `active`, `created_at` FROM `mosaic_users` ORDER BY `id` ASC")->fetchAll();
 $userCount = (int) $db->query("SELECT COUNT(*) FROM `mosaic_users` WHERE `active` = 1")->fetchColumn();
+$schemaVer = mosaicGetSchemaVersion($db);
 
 $ym = (string) ($_GET['ym'] ?? date('Y-m'));
 if (!preg_match('/^\d{4}-\d{2}$/', $ym)) {
@@ -347,7 +430,7 @@ if (!empty($_GET['edit_event'])) {
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Mosaic Studio – Baukasten &amp; Kalender</title>
+  <title>Mosaic Studio – Baukasten, Pausen &amp; Monitore</title>
   <link rel="stylesheet" href="assets/style.css">
   <style>
     :root {
@@ -370,12 +453,13 @@ if (!empty($_GET['edit_event'])) {
       margin: 22px 0;
     }
     .studio-tab {
-      padding: 9px 15px;
+      padding: 9px 14px;
       border-radius: 11px;
       text-decoration: none;
       font-weight: 600;
       color: var(--mosaic-muted);
-      font-size: 0.92rem;
+      font-size: 0.9rem;
+      white-space: nowrap;
     }
     .studio-tab.is-active {
       background: var(--mosaic-wine);
@@ -385,6 +469,7 @@ if (!empty($_GET['edit_event'])) {
     .field label { display: block; font-weight: 600; font-size: 0.88rem; margin-bottom: 5px; }
     .field input[type="text"],
     .field input[type="password"],
+    .field input[type="number"],
     .field input[type="date"],
     .field input[type="time"],
     .field input[type="color"],
@@ -398,9 +483,9 @@ if (!empty($_GET['edit_event'])) {
       font-size: 0.94rem;
       background: #fff;
     }
-    .field textarea { min-height: 88px; }
-    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 18px; }
-    .grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 14px; }
+    .field textarea { min-height: 82px; }
+    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 18px; }
+    .grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 14px; }
     .notice { padding: 12px 16px; border-radius: 12px; margin-top: 16px; font-weight: 600; }
     .notice--ok { background: #eaf7ef; color: #165b33; border: 1px solid #b7e4c7; }
     .notice--err { background: #fdecec; color: #8c1c23; border: 1px solid #f5c2c7; }
@@ -418,10 +503,12 @@ if (!empty($_GET['edit_event'])) {
   <div class="container header-inner" style="min-height:auto;">
     <div>
       <strong>Mosaic Studio</strong>
-      <span class="brand-sub" style="color:rgba(255,255,255,0.85);">Baukasten, Kalender &amp; Inhalte · <?= h((string) $settings['school_line']) ?></span>
+      <span class="brand-sub" style="color:rgba(255,255,255,0.85);">Baukasten, Pausen &amp; Monitore · <?= h((string) $settings['school_line']) ?></span>
     </div>
     <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
       <a class="btn btn-outline-light btn-sm" href="index.php" target="_blank" rel="noopener">Live-Seite</a>
+      <a class="btn btn-outline-light btn-sm" href="display.php?mode=ads" target="_blank" rel="noopener">Werbe-Monitor</a>
+      <a class="btn btn-outline-light btn-sm" href="display.php?mode=static" target="_blank" rel="noopener">Statik-Monitor</a>
       <?php if ($currentUser !== null): ?>
         <span class="btn btn-outline-light btn-sm"><?= h((string) $currentUser) ?></span>
         <a class="btn btn-outline-light btn-sm" href="?logout=1">Logout</a>
@@ -440,7 +527,7 @@ if (!empty($_GET['edit_event'])) {
 
   <?php if ($currentUser === null): ?>
     <div class="surface" style="max-width:420px; margin:44px auto;">
-      <h1 style="margin:0 0 6px; font-size:1.4rem; color:var(--mosaic-plum);">Team-Login</h1>
+      <h1 style="margin:0 0 6px; font-size:1.4rem; color:var(--mosaic-plum);">Team- &amp; Lehrer-Login</h1>
       <p style="margin:0 0 18px; color:var(--mosaic-muted); font-size:0.92rem;">Anmeldung über die Datenbank-Tabelle <code>mosaic_users</code>.</p>
       <form method="post">
         <input type="hidden" name="csrf_token" value="<?= h(csrfToken()) ?>">
@@ -462,10 +549,13 @@ if (!empty($_GET['edit_event'])) {
       $tabs = [
           'overview' => 'Übersicht',
           'calendar' => 'Kalender',
+          'teachers' => 'Lehrer & Pausen',
+          'monitors' => 'Monitore',
           'announcement' => 'Ankündigung',
           'builder' => 'Baukasten',
           'settings' => 'Design & Texte',
-          'team' => 'Team-Accounts',
+          'team' => 'Accounts',
+          'system' => 'Backup & Migration',
       ];
       foreach ($tabs as $k => $lbl):
       ?>
@@ -480,12 +570,197 @@ if (!empty($_GET['edit_event'])) {
           <div style="font-size:2rem; font-weight:800; color:var(--mosaic-wine);"><?= count($events) ?></div>
         </div>
         <div class="surface">
-          <div style="color:var(--mosaic-muted); font-size:0.88rem;">Baukasten-Blöcke</div>
-          <div style="font-size:2rem; font-weight:800; color:var(--mosaic-wine);"><?= count($blocks) ?></div>
+          <div style="color:var(--mosaic-muted); font-size:0.88rem;">Pausen-/Lehrer-Einträge</div>
+          <div style="font-size:2rem; font-weight:800; color:var(--mosaic-wine);"><?= count($duties) ?></div>
         </div>
         <div class="surface">
-          <div style="color:var(--mosaic-muted); font-size:0.88rem;">Aktive DB-Accounts</div>
-          <div style="font-size:2rem; font-weight:800; color:var(--mosaic-wine);"><?= $userCount ?></div>
+          <div style="color:var(--mosaic-muted); font-size:0.88rem;">Monitor-Folien</div>
+          <div style="font-size:2rem; font-weight:800; color:var(--mosaic-wine);"><?= count($slides) ?></div>
+        </div>
+      </div>
+
+    <?php elseif ($activeTab === 'teachers'): ?>
+      <div class="grid-2">
+        <div class="surface">
+          <h2 style="margin:0 0 12px; font-size:1.2rem; color:var(--mosaic-plum);">Wer kommt in welcher Pause?</h2>
+          <form method="post">
+            <input type="hidden" name="csrf_token" value="<?= h(csrfToken()) ?>">
+            <input type="hidden" name="tab" value="teachers">
+            <input type="hidden" name="action" value="add_duty">
+
+            <div class="grid-2">
+              <div class="field">
+                <label for="duty_date">Datum *</label>
+                <input id="duty_date" name="duty_date" type="date" required value="<?= h(date('Y-m-d')) ?>">
+              </div>
+              <div class="field">
+                <label for="break_slot">Pause / Zeitfenster</label>
+                <select id="break_slot" name="break_slot">
+                  <option value="1. Pause">1. Pause</option>
+                  <option value="2. Pause">2. Pause</option>
+                  <option value="Mittagspause">Mittagspause</option>
+                  <option value="Nachmittag">Nachmittag</option>
+                </select>
+              </div>
+            </div>
+            <div class="grid-2">
+              <div class="field">
+                <label for="person_name">Lehrkraft / Name *</label>
+                <input id="person_name" name="person_name" type="text" required placeholder="z. B. Frau Müller">
+              </div>
+              <div class="field">
+                <label for="person_role">Rolle</label>
+                <select id="person_role" name="person_role">
+                  <option value="Lehrkraft">Lehrkraft</option>
+                  <option value="Beratung">Beratung / Schulsozialarbeit</option>
+                  <option value="Team">Mosaic-Team</option>
+                </select>
+              </div>
+            </div>
+            <div class="field">
+              <label for="room_or_area">Ort / Bereich</label>
+              <input id="room_or_area" name="room_or_area" type="text" value="Mosaic-Raum">
+            </div>
+            <div class="field">
+              <label for="notes">Hinweise für Lehrkräfte / Team</label>
+              <textarea id="notes" name="notes" placeholder="z. B. Gesprächsrunde, Vertretung oder Materialhinweis"></textarea>
+            </div>
+            <button class="btn" style="background:var(--mosaic-wine); color:#fff;" type="submit">Eintrag speichern</button>
+          </form>
+        </div>
+
+        <div class="surface">
+          <h2 style="margin:0 0 12px; font-size:1.2rem; color:var(--mosaic-plum);">Pausen- &amp; Lehrer-Übersicht</h2>
+          <?php if (empty($duties)): ?>
+            <p style="margin:0; color:var(--mosaic-muted);">Noch keine Pausen-Einträge vorhanden.</p>
+          <?php else: ?>
+            <?php foreach ($duties as $d): ?>
+              <div class="user-row">
+                <div>
+                  <span class="tag"><?= h((string) $d['break_slot']) ?></span>
+                  <strong style="margin-left:6px;"><?= h((string) $d['person_name']) ?></strong>
+                  <div style="font-size:0.85rem; color:var(--mosaic-muted);">
+                    <?= h((string) $d['duty_date']) ?> · <?= h((string) $d['person_role']) ?> · <?= h((string) $d['room_or_area']) ?>
+                  </div>
+                  <?php if ((string) $d['notes'] !== ''): ?>
+                    <div style="font-size:0.88rem; margin-top:4px;"><?= h((string) $d['notes']) ?></div>
+                  <?php endif; ?>
+                </div>
+                <form method="post" onsubmit="return confirm('Eintrag löschen?');">
+                  <input type="hidden" name="csrf_token" value="<?= h(csrfToken()) ?>">
+                  <input type="hidden" name="tab" value="teachers">
+                  <input type="hidden" name="action" value="delete_duty">
+                  <input type="hidden" name="duty_id" value="<?= h((string) $d['id']) ?>">
+                  <button class="btn btn-sm btn-danger" type="submit">Löschen</button>
+                </form>
+              </div>
+            <?php endforeach; ?>
+          <?php endif; ?>
+        </div>
+      </div>
+
+    <?php elseif ($activeTab === 'monitors'): ?>
+      <div class="grid-2">
+        <div class="surface">
+          <h2 style="margin:0 0 12px; font-size:1.2rem; color:var(--mosaic-plum);">Neue Monitor-Folie anlegen</h2>
+          <form method="post">
+            <input type="hidden" name="csrf_token" value="<?= h(csrfToken()) ?>">
+            <input type="hidden" name="tab" value="monitors">
+            <input type="hidden" name="action" value="add_slide">
+
+            <div class="field">
+              <label for="slide_title">Titel *</label>
+              <input id="slide_title" name="slide_title" type="text" required>
+            </div>
+            <div class="grid-3">
+              <div class="field">
+                <label for="slide_badge">Badge / Label</label>
+                <input id="slide_badge" name="slide_badge" type="text" value="Info">
+              </div>
+              <div class="field">
+                <label for="slide_duration">Dauer (Sek.)</label>
+                <input id="slide_duration" name="slide_duration" type="number" min="4" max="120" value="12">
+              </div>
+              <div class="field">
+                <label for="slide_audience">Zielgruppe</label>
+                <select id="slide_audience" name="slide_audience">
+                  <option value="both">Öffentlich &amp; Lehrer</option>
+                  <option value="public">Nur Flur / Öffentlich</option>
+                  <option value="teachers">Lehrerzimmer</option>
+                </select>
+              </div>
+            </div>
+            <div class="field">
+              <label for="slide_image">Bildpfad (optional, z. B. assets/mosaic-banner.png)</label>
+              <input id="slide_image" name="slide_image" type="text" placeholder="assets/mosaic-banner.png">
+            </div>
+            <div class="field">
+              <label for="slide_body">Text</label>
+              <textarea id="slide_body" name="slide_body"></textarea>
+            </div>
+            <button class="btn" style="background:var(--mosaic-wine); color:#fff;" type="submit">Folie anlegen</button>
+          </form>
+        </div>
+
+        <div class="surface">
+          <h2 style="margin:0 0 12px; font-size:1.2rem; color:var(--mosaic-plum);">Monitor-Folien &amp; URLs</h2>
+          <p style="font-size:0.88rem; color:var(--mosaic-muted);">
+            Werbe-/Rotations-Monitor: <code>display.php?mode=ads</code><br>
+            Statischer Monitor: <code>display.php?mode=static</code>
+          </p>
+          <?php foreach ($slides as $sl): ?>
+            <div class="user-row">
+              <div>
+                <span class="tag"><?= h((string) $sl['badge']) ?></span>
+                <strong style="margin-left:6px;"><?= h((string) $sl['title']) ?></strong>
+                <div style="font-size:0.82rem; color:var(--mosaic-muted);">
+                  <?= (int) $sl['duration_sec'] ?>s · <?= h((string) $sl['audience']) ?> · <?= (int) $sl['visible'] === 1 ? 'Aktiv' : 'Ausgeblendet' ?>
+                </div>
+              </div>
+              <div style="display:flex; gap:6px;">
+                <form method="post">
+                  <input type="hidden" name="csrf_token" value="<?= h(csrfToken()) ?>">
+                  <input type="hidden" name="tab" value="monitors">
+                  <input type="hidden" name="action" value="toggle_slide">
+                  <input type="hidden" name="slide_id" value="<?= h((string) $sl['id']) ?>">
+                  <button class="btn btn-sm" style="border:1px solid var(--mosaic-line);" type="submit">
+                    <?= (int) $sl['visible'] === 1 ? 'Ausblenden' : 'Einblenden' ?>
+                  </button>
+                </form>
+                <form method="post" onsubmit="return confirm('Folie löschen?');">
+                  <input type="hidden" name="csrf_token" value="<?= h(csrfToken()) ?>">
+                  <input type="hidden" name="tab" value="monitors">
+                  <input type="hidden" name="action" value="delete_slide">
+                  <input type="hidden" name="slide_id" value="<?= h((string) $sl['id']) ?>">
+                  <button class="btn btn-sm btn-danger" type="submit">Löschen</button>
+                </form>
+              </div>
+            </div>
+          <?php endforeach; ?>
+        </div>
+      </div>
+
+    <?php elseif ($activeTab === 'system'): ?>
+      <div class="grid-2">
+        <div class="surface">
+          <h2 style="margin:0 0 12px; font-size:1.2rem; color:var(--mosaic-plum);">Datenbank-Migration</h2>
+          <p style="color:var(--mosaic-muted); font-size:0.92rem;">
+            Aktuelle Schema-Version: <strong><?= $schemaVer ?></strong> (Zielversion: <strong><?= MOSAIC_LATEST_SCHEMA_VERSION ?></strong>)
+          </p>
+          <form method="post">
+            <input type="hidden" name="csrf_token" value="<?= h(csrfToken()) ?>">
+            <input type="hidden" name="tab" value="system">
+            <input type="hidden" name="action" value="run_migrations">
+            <button class="btn" style="background:var(--mosaic-wine); color:#fff;" type="submit">Migrationen jetzt prüfen</button>
+          </form>
+        </div>
+
+        <div class="surface">
+          <h2 style="margin:0 0 12px; font-size:1.2rem; color:var(--mosaic-plum);">Backup &amp; Export</h2>
+          <p style="color:var(--mosaic-muted); font-size:0.92rem;">
+            Lade einen JSON-Snapshot aller Termine, Pausen-Einträge, Monitor-Folien, Blöcke und Einstellungen herunter. Für vollständige SQL-Dumps inkl. Passwort-Hashes nutze zusätzlich das Server-Backup-Skript unter <code>/var/backups/mosaic/</code>.
+          </p>
+          <a class="btn" style="background:var(--mosaic-wine); color:#fff;" href="admin.php?export=json">JSON-Snapshot herunterladen</a>
         </div>
       </div>
 
@@ -824,7 +1099,7 @@ if (!empty($_GET['edit_event'])) {
     <?php elseif ($activeTab === 'team'): ?>
       <div class="grid-2">
         <div class="surface">
-          <h2 style="margin:0 0 12px; font-size:1.2rem; color:var(--mosaic-plum);">Neuen Team-Account anlegen</h2>
+          <h2 style="margin:0 0 12px; font-size:1.2rem; color:var(--mosaic-plum);">Neuen Account anlegen</h2>
           <form method="post">
             <input type="hidden" name="csrf_token" value="<?= h(csrfToken()) ?>">
             <input type="hidden" name="tab" value="team">
@@ -842,6 +1117,7 @@ if (!empty($_GET['edit_event'])) {
               <label for="new_role">Rolle</label>
               <select id="new_role" name="new_role">
                 <option value="editor">Editor</option>
+                <option value="teacher">Lehrkraft</option>
                 <option value="admin">Admin</option>
               </select>
             </div>

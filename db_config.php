@@ -4,6 +4,7 @@ declare(strict_types=1);
 const MOSAIC_DATA_DIR = __DIR__ . '/data';
 const MOSAIC_CONFIG_FILE = MOSAIC_DATA_DIR . '/config.php';
 const MOSAIC_LEGACY_CONTENT_FILE = MOSAIC_DATA_DIR . '/content.json';
+const MOSAIC_LATEST_SCHEMA_VERSION = 2;
 
 function mosaicLoadConfig(): ?array
 {
@@ -118,6 +119,149 @@ function mosaicDb(): PDO
     return $pdo;
 }
 
+function mosaicGetSchemaVersion(PDO $db): int
+{
+    $stmt = $db->prepare("SELECT `meta_value` FROM `mosaic_meta` WHERE `meta_key` = 'schema_version' LIMIT 1");
+    $stmt->execute();
+    $val = $stmt->fetchColumn();
+    return is_string($val) && ctype_digit(trim($val)) ? (int) trim($val) : 0;
+}
+
+function mosaicSetSchemaVersion(PDO $db, int $version): void
+{
+    $stmt = $db->prepare(
+        "INSERT INTO `mosaic_meta` (`meta_key`, `meta_value`) VALUES ('schema_version', :v)
+         ON DUPLICATE KEY UPDATE `meta_value` = VALUES(`meta_value`)"
+    );
+    $stmt->execute([':v' => (string) $version]);
+}
+
+function runMosaicMigrations(PDO $db): void
+{
+    $current = mosaicGetSchemaVersion($db);
+
+    if ($current < 1) {
+        $db->exec(
+            "CREATE TABLE IF NOT EXISTS `mosaic_users` (
+              `id` INT UNSIGNED NOT NULL AUTO_INCREMENT,
+              `username` VARCHAR(64) NOT NULL,
+              `password_hash` VARCHAR(255) NOT NULL,
+              `role` VARCHAR(32) NOT NULL DEFAULT 'editor',
+              `active` TINYINT(1) NOT NULL DEFAULT 1,
+              `created_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+              PRIMARY KEY (`id`),
+              UNIQUE KEY `uniq_username` (`username`)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
+        );
+
+        $db->exec(
+            "CREATE TABLE IF NOT EXISTS `mosaic_events` (
+              `id` VARCHAR(40) NOT NULL,
+              `title` VARCHAR(200) NOT NULL,
+              `event_date` DATE NOT NULL,
+              `start_time` VARCHAR(10) NOT NULL DEFAULT '',
+              `end_time` VARCHAR(10) NOT NULL DEFAULT '',
+              `location` VARCHAR(150) NOT NULL DEFAULT '',
+              `category` VARCHAR(80) NOT NULL DEFAULT 'Offener Treff',
+              `description` TEXT NOT NULL,
+              PRIMARY KEY (`id`),
+              KEY `idx_event_date` (`event_date`)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
+        );
+
+        $db->exec(
+            "CREATE TABLE IF NOT EXISTS `mosaic_blocks` (
+              `id` VARCHAR(40) NOT NULL,
+              `sort_order` INT NOT NULL DEFAULT 0,
+              `block_type` VARCHAR(20) NOT NULL DEFAULT 'text',
+              `title` VARCHAR(200) NOT NULL,
+              `subtitle` VARCHAR(255) NOT NULL DEFAULT '',
+              `body` TEXT NOT NULL,
+              `items_json` LONGTEXT NOT NULL,
+              `visible` TINYINT(1) NOT NULL DEFAULT 1,
+              PRIMARY KEY (`id`),
+              KEY `idx_sort` (`sort_order`)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
+        );
+
+        $db->exec(
+            "CREATE TABLE IF NOT EXISTS `mosaic_meta` (
+              `meta_key` VARCHAR(64) NOT NULL,
+              `meta_value` LONGTEXT NOT NULL,
+              PRIMARY KEY (`meta_key`)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
+        );
+
+        mosaicSetSchemaVersion($db, 1);
+        $current = 1;
+    }
+
+    if ($current < 2) {
+        // Lehrer- & Pausenplan (wer kommt in welcher Pause / welchem Zeitraum)
+        $db->exec(
+            "CREATE TABLE IF NOT EXISTS `mosaic_break_duty` (
+              `id` VARCHAR(40) NOT NULL,
+              `duty_date` DATE NOT NULL,
+              `break_slot` VARCHAR(60) NOT NULL DEFAULT '1. Pause',
+              `person_name` VARCHAR(120) NOT NULL,
+              `person_role` VARCHAR(60) NOT NULL DEFAULT 'Lehrkraft',
+              `room_or_area` VARCHAR(120) NOT NULL DEFAULT 'Mosaic-Raum',
+              `notes` TEXT NOT NULL,
+              PRIMARY KEY (`id`),
+              KEY `idx_duty_date_slot` (`duty_date`, `break_slot`)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
+        );
+
+        // Monitor-Folien für statische & Werbe-/Rotationsmonitore
+        $db->exec(
+            "CREATE TABLE IF NOT EXISTS `mosaic_slides` (
+              `id` VARCHAR(40) NOT NULL,
+              `sort_order` INT NOT NULL DEFAULT 0,
+              `title` VARCHAR(200) NOT NULL,
+              `badge` VARCHAR(80) NOT NULL DEFAULT 'Info',
+              `body` TEXT NOT NULL,
+              `image_url` VARCHAR(255) NOT NULL DEFAULT '',
+              `duration_sec` INT NOT NULL DEFAULT 12,
+              `audience` VARCHAR(30) NOT NULL DEFAULT 'both',
+              `visible` TINYINT(1) NOT NULL DEFAULT 1,
+              PRIMARY KEY (`id`),
+              KEY `idx_slide_order` (`sort_order`)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
+        );
+
+        $slideCount = (int) $db->query("SELECT COUNT(*) FROM `mosaic_slides`")->fetchColumn();
+        if ($slideCount === 0) {
+            $sStmt = $db->prepare(
+                "INSERT INTO `mosaic_slides` (`id`, `sort_order`, `title`, `badge`, `body`, `image_url`, `duration_sec`, `audience`, `visible`)
+                 VALUES (:id, :ord, :title, :badge, :body, :img, :dur, :aud, 1)"
+            );
+            $sStmt->execute([
+                ':id' => 'sld_welcome',
+                ':ord' => 1,
+                ':title' => 'Willkommen im Mosaic Safe Space',
+                ':badge' => 'Safe Space',
+                ':body' => 'Ruhe, offene Ohren und gemeinsame Aktionen an der Carl-Krämer-Realschule Hilchenbach.',
+                ':img' => 'assets/mosaic-banner.png',
+                ':dur' => 12,
+                ':aud' => 'both',
+            ]);
+            $sStmt->execute([
+                ':id' => 'sld_team',
+                ':ord' => 2,
+                ':title' => 'Pausen- & Team-Infos',
+                ':badge' => 'Pausen',
+                ':body' => 'Aktuelle Pausenbesetzung und Hinweise für Lehrkräfte und Team im geschützten Bereich.',
+                ':img' => 'assets/mosaic-badge.png',
+                ':dur' => 12,
+                ':aud' => 'teachers',
+            ]);
+        }
+
+        mosaicSetSchemaVersion($db, 2);
+        $current = 2;
+    }
+}
+
 function ensureMosaicSchema(): void
 {
     static $initialized = false;
@@ -128,56 +272,7 @@ function ensureMosaicSchema(): void
     $db = mosaicDb();
     $initialized = true;
 
-    $db->exec(
-        "CREATE TABLE IF NOT EXISTS `mosaic_users` (
-          `id` INT UNSIGNED NOT NULL AUTO_INCREMENT,
-          `username` VARCHAR(64) NOT NULL,
-          `password_hash` VARCHAR(255) NOT NULL,
-          `role` VARCHAR(32) NOT NULL DEFAULT 'editor',
-          `active` TINYINT(1) NOT NULL DEFAULT 1,
-          `created_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-          PRIMARY KEY (`id`),
-          UNIQUE KEY `uniq_username` (`username`)
-        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
-    );
-
-    $db->exec(
-        "CREATE TABLE IF NOT EXISTS `mosaic_events` (
-          `id` VARCHAR(40) NOT NULL,
-          `title` VARCHAR(200) NOT NULL,
-          `event_date` DATE NOT NULL,
-          `start_time` VARCHAR(10) NOT NULL DEFAULT '',
-          `end_time` VARCHAR(10) NOT NULL DEFAULT '',
-          `location` VARCHAR(150) NOT NULL DEFAULT '',
-          `category` VARCHAR(80) NOT NULL DEFAULT 'Offener Treff',
-          `description` TEXT NOT NULL,
-          PRIMARY KEY (`id`),
-          KEY `idx_event_date` (`event_date`)
-        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
-    );
-
-    $db->exec(
-        "CREATE TABLE IF NOT EXISTS `mosaic_blocks` (
-          `id` VARCHAR(40) NOT NULL,
-          `sort_order` INT NOT NULL DEFAULT 0,
-          `block_type` VARCHAR(20) NOT NULL DEFAULT 'text',
-          `title` VARCHAR(200) NOT NULL,
-          `subtitle` VARCHAR(255) NOT NULL DEFAULT '',
-          `body` TEXT NOT NULL,
-          `items_json` LONGTEXT NOT NULL,
-          `visible` TINYINT(1) NOT NULL DEFAULT 1,
-          PRIMARY KEY (`id`),
-          KEY `idx_sort` (`sort_order`)
-        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
-    );
-
-    $db->exec(
-        "CREATE TABLE IF NOT EXISTS `mosaic_meta` (
-          `meta_key` VARCHAR(64) NOT NULL,
-          `meta_value` LONGTEXT NOT NULL,
-          PRIMARY KEY (`meta_key`)
-        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
-    );
+    runMosaicMigrations($db);
 
     $defaultAnnouncement = [
         'enabled' => false,
@@ -204,7 +299,7 @@ function ensureMosaicSchema(): void
         }
     }
 
-    $metaCount = (int) $db->query("SELECT COUNT(*) FROM `mosaic_meta`")->fetchColumn();
+    $metaCount = (int) $db->query("SELECT COUNT(*) FROM `mosaic_meta` WHERE `meta_key` != 'schema_version'")->fetchColumn();
     if ($metaCount === 0) {
         $defaultsMeta = [
             'announcement' => json_encode($defaultAnnouncement, JSON_UNESCAPED_UNICODE),
