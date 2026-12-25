@@ -261,10 +261,11 @@ $messages = [];
 if ($hubUser !== null && $isStaff) {
     $mStmt = $db->prepare(
         "SELECT * FROM `mosaic_messages`
-         WHERE `recipient_user` = :u OR `sender_user` = :u
+         WHERE `recipient_user` = ? OR `sender_user` = ?
          ORDER BY `created_at` DESC LIMIT 25"
     );
-    $mStmt->execute([':u' => (string) $hubUser]);
+    $u = (string) $hubUser;
+    $mStmt->execute([$u, $u]);
     $messages = $mStmt->fetchAll();
 }
 $rooms = $db->query("SELECT * FROM `mosaic_rooms` WHERE `active` = 1 ORDER BY `name` ASC")->fetchAll();
