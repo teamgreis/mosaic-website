@@ -81,6 +81,9 @@ $notices = [];
 $errors = [];
 
 if (isset($_GET['logout'])) {
+    if (!empty($_SESSION['mosaic_db_user'])) {
+        mosaicWriteAuditLog($db, (string) $_SESSION['mosaic_db_user'], 'auth.logout', 'session', '', 'Admin-Logout');
+    }
     $_SESSION = [];
     session_destroy();
     header('Location: admin.php');
@@ -98,6 +101,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'login
         } else {
             session_regenerate_id(true);
             $_SESSION['mosaic_db_user'] = $u;
+            mosaicWriteAuditLog($db, $u, 'auth.login', 'session', $u, 'Admin-Login');
             header('Location: admin.php');
             exit;
         }
@@ -106,7 +110,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'login
 
 $currentUser = $_SESSION['mosaic_db_user'] ?? null;
 
-// JSON-Snapshot-Export für angemeldete Team-Mitglieder
 if ($currentUser !== null && ($_GET['export'] ?? '') === 'json') {
     $snapshot = [
         'exported_at' => date('c'),
@@ -119,7 +122,12 @@ if ($currentUser !== null && ($_GET['export'] ?? '') === 'json') {
         'students' => $db->query("SELECT * FROM `mosaic_students`")->fetchAll(),
         'parent_students' => $db->query("SELECT * FROM `mosaic_parent_students`")->fetchAll(),
         'classbook_entries' => $db->query("SELECT * FROM `mosaic_classbook_entries`")->fetchAll(),
+        'tasks' => $db->query("SELECT * FROM `mosaic_tasks`")->fetchAll(),
+        'resources' => $db->query("SELECT * FROM `mosaic_resources`")->fetchAll(),
+        'rooms' => $db->query("SELECT * FROM `mosaic_rooms`")->fetchAll(),
+        'room_bookings' => $db->query("SELECT * FROM `mosaic_room_bookings`")->fetchAll(),
     ];
+    mosaicWriteAuditLog($db, (string) $currentUser, 'system.export_json', 'snapshot', '', 'JSON-Backup exportiert');
     header('Content-Type: application/json; charset=utf-8');
     header('Content-Disposition: attachment; filename="mosaic-backup-' . date('Y-m-d-His') . '.json"');
     echo json_encode($snapshot, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE);
@@ -161,6 +169,7 @@ if ($currentUser !== null && $_SERVER['REQUEST_METHOD'] === 'POST') {
                     'cta_label' => trim((string) ($_POST['ann_cta_label'] ?? '')),
                     'cta_url' => trim((string) ($_POST['ann_cta_url'] ?? '')),
                 ]);
+                mosaicWriteAuditLog($db, (string) $currentUser, 'announcement.save', 'meta', 'announcement', 'Sonderankündigung gespeichert');
                 $notices[] = 'Sonderankündigung gespeichert.';
             } elseif ($action === 'save_event') {
                 $id = trim((string) ($_POST['event_id'] ?? ''));
@@ -193,11 +202,14 @@ if ($currentUser !== null && $_SERVER['REQUEST_METHOD'] === 'POST') {
                         ':cat' => trim((string) ($_POST['ev_category'] ?? 'Offener Treff')) ?: 'Offener Treff',
                         ':desc' => trim((string) ($_POST['ev_description'] ?? '')),
                     ]);
+                    mosaicWriteAuditLog($db, (string) $currentUser, $isUpdate ? 'event.update' : 'event.create', 'event', $eventId, $title);
                     $notices[] = $isUpdate ? 'Termin aktualisiert.' : 'Termin gespeichert.';
                 }
             } elseif ($action === 'delete_event') {
+                $delId = (string) ($_POST['event_id'] ?? '');
                 $stmt = $db->prepare("DELETE FROM `mosaic_events` WHERE `id` = :id");
-                $stmt->execute([':id' => (string) ($_POST['event_id'] ?? '')]);
+                $stmt->execute([':id' => $delId]);
+                mosaicWriteAuditLog($db, (string) $currentUser, 'event.delete', 'event', $delId, 'Termin gelöscht');
                 $notices[] = 'Termin gelöscht.';
             } elseif ($action === 'add_duty') {
                 $person = trim((string) ($_POST['person_name'] ?? ''));
@@ -205,12 +217,13 @@ if ($currentUser !== null && $_SERVER['REQUEST_METHOD'] === 'POST') {
                 if ($person === '' || $dutyDate === '') {
                     $errors[] = 'Bitte Datum und Name (Lehrkraft / Person) angeben.';
                 } else {
+                    $did = 'brk_' . bin2hex(random_bytes(5));
                     $stmt = $db->prepare(
                         "INSERT INTO `mosaic_break_duty` (`id`, `duty_date`, `break_slot`, `person_name`, `person_role`, `room_or_area`, `notes`)
                          VALUES (:id, :d, :slot, :name, :role, :room, :notes)"
                     );
                     $stmt->execute([
-                        ':id' => 'brk_' . bin2hex(random_bytes(5)),
+                        ':id' => $did,
                         ':d' => $dutyDate,
                         ':slot' => trim((string) ($_POST['break_slot'] ?? '1. Pause')) ?: '1. Pause',
                         ':name' => $person,
@@ -218,24 +231,28 @@ if ($currentUser !== null && $_SERVER['REQUEST_METHOD'] === 'POST') {
                         ':room' => trim((string) ($_POST['room_or_area'] ?? 'Mosaic-Raum')) ?: 'Mosaic-Raum',
                         ':notes' => trim((string) ($_POST['notes'] ?? '')),
                     ]);
+                    mosaicWriteAuditLog($db, (string) $currentUser, 'duty.create', 'break_duty', $did, $person);
                     $notices[] = 'Pausen-/Lehrer-Eintrag gespeichert.';
                 }
             } elseif ($action === 'delete_duty') {
+                $dutyId = (string) ($_POST['duty_id'] ?? '');
                 $stmt = $db->prepare("DELETE FROM `mosaic_break_duty` WHERE `id` = :id");
-                $stmt->execute([':id' => (string) ($_POST['duty_id'] ?? '')]);
+                $stmt->execute([':id' => $dutyId]);
+                mosaicWriteAuditLog($db, (string) $currentUser, 'duty.delete', 'break_duty', $dutyId, 'Pausen-Eintrag entfernt');
                 $notices[] = 'Eintrag entfernt.';
             } elseif ($action === 'add_student') {
                 $displayName = trim((string) ($_POST['display_name'] ?? ''));
                 if ($displayName === '') {
                     $errors[] = 'Bitte einen Namen oder ein Kürzel für den Schülerprofil-Eintrag angeben.';
                 } else {
+                    $sid = 'stu_' . bin2hex(random_bytes(5));
                     $stuUser = strtolower(trim((string) ($_POST['student_username'] ?? '')));
                     $stmt = $db->prepare(
                         "INSERT INTO `mosaic_students` (`id`, `username`, `display_name`, `class_label`, `group_tag`, `support_note`, `share_with_parents`, `active`)
                          VALUES (:id, :u, :name, :cls, :grp, :note, :share_p, 1)"
                     );
                     $stmt->execute([
-                        ':id' => 'stu_' . bin2hex(random_bytes(5)),
+                        ':id' => $sid,
                         ':u' => $stuUser !== '' ? $stuUser : null,
                         ':name' => $displayName,
                         ':cls' => trim((string) ($_POST['class_label'] ?? '')),
@@ -243,6 +260,7 @@ if ($currentUser !== null && $_SERVER['REQUEST_METHOD'] === 'POST') {
                         ':note' => trim((string) ($_POST['support_note'] ?? '')),
                         ':share_p' => !empty($_POST['share_with_parents']) ? 1 : 0,
                     ]);
+                    mosaicWriteAuditLog($db, (string) $currentUser, 'student.create', 'student', $sid, $displayName);
                     $notices[] = 'Schülerprofil gespeichert.';
                 }
             } elseif ($action === 'link_parent_student') {
@@ -260,12 +278,14 @@ if ($currentUser !== null && $_SERVER['REQUEST_METHOD'] === 'POST') {
                         ':sid' => $studentId,
                         ':rel' => trim((string) ($_POST['relation_label'] ?? 'Erziehungsberechtigte/r')) ?: 'Erziehungsberechtigte/r',
                     ]);
+                    mosaicWriteAuditLog($db, (string) $currentUser, 'parent_student.link', 'student', $studentId, $parentUser);
                     $notices[] = 'Eltern-Zuordnung gespeichert.';
                 }
             } elseif ($action === 'delete_student') {
                 $sid = (string) ($_POST['student_id'] ?? '');
                 $db->prepare("DELETE FROM `mosaic_parent_students` WHERE `student_id` = :id")->execute([':id' => $sid]);
                 $db->prepare("DELETE FROM `mosaic_students` WHERE `id` = :id")->execute([':id' => $sid]);
+                mosaicWriteAuditLog($db, (string) $currentUser, 'student.delete', 'student', $sid, 'Schülerprofil entfernt');
                 $notices[] = 'Schülerprofil entfernt.';
             } elseif ($action === 'add_classbook') {
                 $topic = trim((string) ($_POST['topic_summary'] ?? ''));
@@ -273,6 +293,7 @@ if ($currentUser !== null && $_SERVER['REQUEST_METHOD'] === 'POST') {
                 if ($topic === '' || $entryDate === '') {
                     $errors[] = 'Bitte Datum und Thema für den Klassenbuch-Eintrag angeben.';
                 } else {
+                    $cbId = 'cb_' . bin2hex(random_bytes(5));
                     $attendees = array_values(array_filter(array_map(
                         static fn(string $s): string => trim($s),
                         explode(',', (string) ($_POST['attendees_csv'] ?? ''))
@@ -285,7 +306,7 @@ if ($currentUser !== null && $_SERVER['REQUEST_METHOD'] === 'POST') {
                           (:id, :d, :slot, :grp, :room, :auth, :mood, :topic, :notes, :follow, :att, :vis_s, :vis_p)"
                     );
                     $stmt->execute([
-                        ':id' => 'cb_' . bin2hex(random_bytes(5)),
+                        ':id' => $cbId,
                         ':d' => $entryDate,
                         ':slot' => trim((string) ($_POST['slot_label'] ?? '1. Pause')) ?: '1. Pause',
                         ':grp' => trim((string) ($_POST['group_or_class'] ?? 'Safe Space')) ?: 'Safe Space',
@@ -299,11 +320,14 @@ if ($currentUser !== null && $_SERVER['REQUEST_METHOD'] === 'POST') {
                         ':vis_s' => !empty($_POST['visible_to_students']) ? 1 : 0,
                         ':vis_p' => !empty($_POST['visible_to_parents']) ? 1 : 0,
                     ]);
+                    mosaicWriteAuditLog($db, (string) $currentUser, 'classbook.create', 'classbook', $cbId, $topic);
                     $notices[] = 'Safe-Space-Klassenbuch-Eintrag gespeichert.';
                 }
             } elseif ($action === 'delete_classbook') {
+                $cbDel = (string) ($_POST['entry_id'] ?? '');
                 $stmt = $db->prepare("DELETE FROM `mosaic_classbook_entries` WHERE `id` = :id");
-                $stmt->execute([':id' => (string) ($_POST['entry_id'] ?? '')]);
+                $stmt->execute([':id' => $cbDel]);
+                mosaicWriteAuditLog($db, (string) $currentUser, 'classbook.delete', 'classbook', $cbDel, 'Klassenbuch-Eintrag gelöscht');
                 $notices[] = 'Klassenbuch-Eintrag gelöscht.';
             } elseif ($action === 'add_slide') {
                 $maxOrd = (int) $db->query("SELECT COALESCE(MAX(`sort_order`), 0) FROM `mosaic_slides`")->fetchColumn();
@@ -311,6 +335,7 @@ if ($currentUser !== null && $_SERVER['REQUEST_METHOD'] === 'POST') {
                 if ($title === '') {
                     $errors[] = 'Bitte einen Titel für die Monitor-Folie angeben.';
                 } else {
+                    $sldId = 'sld_' . bin2hex(random_bytes(4));
                     $dur = max(4, min(120, (int) ($_POST['slide_duration'] ?? 12)));
                     $aud = in_array($_POST['slide_audience'] ?? 'both', ['both', 'public', 'teachers'], true)
                         ? (string) $_POST['slide_audience']
@@ -320,7 +345,7 @@ if ($currentUser !== null && $_SERVER['REQUEST_METHOD'] === 'POST') {
                          VALUES (:id, :ord, :title, :badge, :body, :img, :dur, :aud, 1)"
                     );
                     $stmt->execute([
-                        ':id' => 'sld_' . bin2hex(random_bytes(4)),
+                        ':id' => $sldId,
                         ':ord' => $maxOrd + 1,
                         ':title' => $title,
                         ':badge' => trim((string) ($_POST['slide_badge'] ?? 'Info')) ?: 'Info',
@@ -329,19 +354,24 @@ if ($currentUser !== null && $_SERVER['REQUEST_METHOD'] === 'POST') {
                         ':dur' => $dur,
                         ':aud' => $aud,
                     ]);
+                    mosaicWriteAuditLog($db, (string) $currentUser, 'slide.create', 'slide', $sldId, $title);
                     $notices[] = 'Monitor-Folie hinzugefügt.';
                 }
             } elseif ($action === 'toggle_slide') {
                 $sid = (string) ($_POST['slide_id'] ?? '');
                 $stmt = $db->prepare("UPDATE `mosaic_slides` SET `visible` = IF(`visible` = 1, 0, 1) WHERE `id` = :id");
                 $stmt->execute([':id' => $sid]);
+                mosaicWriteAuditLog($db, (string) $currentUser, 'slide.toggle', 'slide', $sid, 'Folie umgeschaltet');
                 $notices[] = 'Sichtbarkeit der Folie geändert.';
             } elseif ($action === 'delete_slide') {
+                $sid = (string) ($_POST['slide_id'] ?? '');
                 $stmt = $db->prepare("DELETE FROM `mosaic_slides` WHERE `id` = :id");
-                $stmt->execute([':id' => (string) ($_POST['slide_id'] ?? '')]);
+                $stmt->execute([':id' => $sid]);
+                mosaicWriteAuditLog($db, (string) $currentUser, 'slide.delete', 'slide', $sid, 'Folie gelöscht');
                 $notices[] = 'Monitor-Folie gelöscht.';
             } elseif ($action === 'add_block') {
                 $maxOrd = (int) $db->query("SELECT COALESCE(MAX(`sort_order`), 0) FROM `mosaic_blocks`")->fetchColumn();
+                $blkId = 'blk_' . bin2hex(random_bytes(4));
                 $bType = in_array($_POST['block_type'] ?? '', ['text', 'cards', 'faq'], true) ? $_POST['block_type'] : 'text';
                 $items = ($bType !== 'text') ? parseLinesToItems((string) ($_POST['block_items_raw'] ?? '')) : [];
                 $stmt = $db->prepare(
@@ -349,7 +379,7 @@ if ($currentUser !== null && $_SERVER['REQUEST_METHOD'] === 'POST') {
                      VALUES (:id, :ord, :type, :title, :sub, :body, :items, 1)"
                 );
                 $stmt->execute([
-                    ':id' => 'blk_' . bin2hex(random_bytes(4)),
+                    ':id' => $blkId,
                     ':ord' => $maxOrd + 1,
                     ':type' => $bType,
                     ':title' => trim((string) ($_POST['block_title'] ?? 'Neuer Abschnitt')) ?: 'Neuer Abschnitt',
@@ -357,6 +387,7 @@ if ($currentUser !== null && $_SERVER['REQUEST_METHOD'] === 'POST') {
                     ':body' => trim((string) ($_POST['block_body'] ?? '')),
                     ':items' => json_encode($items, JSON_UNESCAPED_UNICODE),
                 ]);
+                mosaicWriteAuditLog($db, (string) $currentUser, 'block.create', 'block', $blkId, $bType);
                 $notices[] = 'Baukasten-Block hinzugefügt.';
             } elseif ($action === 'update_block') {
                 $id = (string) ($_POST['block_id'] ?? '');
@@ -381,6 +412,7 @@ if ($currentUser !== null && $_SERVER['REQUEST_METHOD'] === 'POST') {
                         ':items' => $itemsJson,
                         ':vis' => !empty($_POST['blk_visible']) ? 1 : 0,
                     ]);
+                    mosaicWriteAuditLog($db, (string) $currentUser, 'block.update', 'block', $id, 'Block aktualisiert');
                     $notices[] = 'Block aktualisiert.';
                 }
             } elseif ($action === 'move_block') {
@@ -406,8 +438,10 @@ if ($currentUser !== null && $_SERVER['REQUEST_METHOD'] === 'POST') {
                 }
                 $notices[] = 'Reihenfolge aktualisiert.';
             } elseif ($action === 'delete_block') {
+                $blkDel = (string) ($_POST['block_id'] ?? '');
                 $stmt = $db->prepare("DELETE FROM `mosaic_blocks` WHERE `id` = :id");
-                $stmt->execute([':id' => (string) ($_POST['block_id'] ?? '')]);
+                $stmt->execute([':id' => $blkDel]);
+                mosaicWriteAuditLog($db, (string) $currentUser, 'block.delete', 'block', $blkDel, 'Block entfernt');
                 $notices[] = 'Block entfernt.';
             } elseif ($action === 'save_settings') {
                 $curSettings = getMeta('settings', []);
@@ -422,6 +456,7 @@ if ($currentUser !== null && $_SERVER['REQUEST_METHOD'] === 'POST') {
                 $curSettings['accent_secondary'] = preg_match('/^#[0-9a-fA-F]{6}$/', $p2) ? $p2 : '#36163b';
                 $curSettings['legal_note'] = trim((string) ($_POST['legal_note'] ?? ''));
                 setMeta('settings', $curSettings);
+                mosaicWriteAuditLog($db, (string) $currentUser, 'settings.save', 'meta', 'settings', 'Einstellungen gespeichert');
                 $notices[] = 'Einstellungen gespeichert.';
             } elseif ($action === 'add_user') {
                 $newUser = strtolower(trim((string) ($_POST['new_username'] ?? '')));
@@ -440,6 +475,7 @@ if ($currentUser !== null && $_SERVER['REQUEST_METHOD'] === 'POST') {
                         ':h' => password_hash($newPass, PASSWORD_DEFAULT),
                         ':r' => $newRole,
                     ]);
+                    mosaicWriteAuditLog($db, (string) $currentUser, 'user.create', 'user', $newUser, 'Rolle: ' . $newRole);
                     $notices[] = 'Account angelegt (' . $newRole . ').';
                 }
             } elseif ($action === 'toggle_user') {
@@ -454,12 +490,15 @@ if ($currentUser !== null && $_SERVER['REQUEST_METHOD'] === 'POST') {
                         $nextActive = ((int) $uRow['active'] === 1) ? 0 : 1;
                         $upd = $db->prepare("UPDATE `mosaic_users` SET `active` = :a WHERE `id` = :id");
                         $upd->execute([':a' => $nextActive, ':id' => $uid]);
+                        mosaicWriteAuditLog($db, (string) $currentUser, 'user.toggle', 'user', (string) $uRow['username'], 'Aktiv=' . $nextActive);
                         $notices[] = 'Account-Status aktualisiert.';
                     }
                 }
             } elseif ($action === 'run_migrations') {
                 runMosaicMigrations($db);
-                $notices[] = 'Migrationen geprüft (Schema-Version ' . mosaicGetSchemaVersion($db) . ').';
+                $verAfter = mosaicGetSchemaVersion($db);
+                mosaicWriteAuditLog($db, (string) $currentUser, 'system.migrate', 'schema', (string) $verAfter, 'Migration geprüft');
+                $notices[] = 'Migrationen geprüft (Schema-Version ' . $verAfter . ').';
             }
         } catch (Throwable $ex) {
             $errors[] = 'Datenbankfehler beim Speichern: ' . $ex->getMessage();
@@ -500,6 +539,8 @@ $parentLinks = $db->query(
 $classbook = $db->query("SELECT * FROM `mosaic_classbook_entries` ORDER BY `entry_date` DESC, `created_at` DESC")->fetchAll();
 $slides = $db->query("SELECT * FROM `mosaic_slides` ORDER BY `sort_order` ASC, `id` ASC")->fetchAll();
 $users = $db->query("SELECT `id`, `username`, `role`, `active`, `created_at` FROM `mosaic_users` ORDER BY `id` ASC")->fetchAll();
+$openTasksCount = (int) $db->query("SELECT COUNT(*) FROM `mosaic_tasks` WHERE `status` != 'done'")->fetchColumn();
+$openSupportCount = (int) $db->query("SELECT COUNT(*) FROM `mosaic_support_requests` WHERE `status` != 'closed'")->fetchColumn();
 $schemaVer = mosaicGetSchemaVersion($db);
 
 $ym = (string) ($_GET['ym'] ?? date('Y-m'));
@@ -549,7 +590,8 @@ if (!empty($_GET['edit_event'])) {
     .studio-tabs {
       display: flex;
       gap: 8px;
-      flex-wrap: wrap;
+      overflow-x: auto;
+      -webkit-overflow-scrolling: touch;
       background: #fff;
       border: 1px solid var(--mosaic-line);
       border-radius: 16px;
@@ -557,6 +599,7 @@ if (!empty($_GET['edit_event'])) {
       margin: 22px 0;
     }
     .studio-tab {
+      flex: 0 0 auto;
       padding: 9px 14px;
       border-radius: 11px;
       text-decoration: none;
@@ -569,7 +612,7 @@ if (!empty($_GET['edit_event'])) {
       background: var(--mosaic-wine);
       color: #fff;
     }
-    .field { margin-bottom: 13px; }
+    .field { margin-bottom: 13px; min-width: 0; }
     .field label { display: block; font-weight: 600; font-size: 0.88rem; margin-bottom: 5px; }
     .field input[type="text"],
     .field input[type="password"],
@@ -580,6 +623,7 @@ if (!empty($_GET['edit_event'])) {
     .field select,
     .field textarea {
       width: 100%;
+      max-width: 100%;
       padding: 9px 11px;
       border: 1px solid #d5c7d0;
       border-radius: 10px;
@@ -588,29 +632,29 @@ if (!empty($_GET['edit_event'])) {
       background: #fff;
     }
     .field textarea { min-height: 82px; }
-    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 18px; }
-    .grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 14px; }
-    .notice { padding: 12px 16px; border-radius: 12px; margin-top: 16px; font-weight: 600; }
+    .notice { padding: 12px 16px; border-radius: 12px; margin-top: 16px; font-weight: 600; overflow-wrap: anywhere; }
     .notice--ok { background: #eaf7ef; color: #165b33; border: 1px solid #b7e4c7; }
     .notice--err { background: #fdecec; color: #8c1c23; border: 1px solid #f5c2c7; }
-    .cal-admin-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 6px; margin-top: 10px; }
-    .cal-admin-cell { min-height: 76px; border: 1px solid var(--mosaic-line); border-radius: 10px; padding: 6px; background: #fff; font-size: 0.8rem; }
+    .cal-admin-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 6px; margin-top: 10px; }
+    .cal-admin-cell { min-height: 76px; min-width: 0; border: 1px solid var(--mosaic-line); border-radius: 10px; padding: 6px; background: #fff; font-size: 0.8rem; }
     .cal-admin-cell.has-ev { border-color: var(--mosaic-wine); background: #fdf6fa; }
     .cal-chip { display: block; background: var(--mosaic-wine); color: #fff; border-radius: 6px; padding: 2px 6px; margin-top: 3px; font-size: 0.72rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .btn-sm { padding: 6px 11px; font-size: 0.84rem; border-radius: 9px; }
     .btn-danger { background: #fff1f2; color: #9f1239; border-color: #fecdd3; }
-    .user-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; padding: 12px 14px; border: 1px solid var(--mosaic-line); border-radius: 12px; background: #fff; margin-bottom: 10px; }
+    .user-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; padding: 12px 14px; border: 1px solid var(--mosaic-line); border-radius: 12px; background: #fff; margin-bottom: 10px; min-width: 0; overflow-wrap: anywhere; }
   </style>
 </head>
 <body>
 <header class="studio-bar">
   <div class="container header-inner" style="min-height:auto;">
-    <div>
+    <div style="min-width:0;">
       <strong>Mosaic Studio</strong>
       <span class="brand-sub" style="color:rgba(255,255,255,0.85);">Team- &amp; Admin-Bereich · <?= h((string) $settings['school_line']) ?></span>
     </div>
     <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
       <a class="btn btn-outline-light btn-sm" href="index.php" target="_blank" rel="noopener">Live-Seite</a>
+      <a class="btn btn-outline-light btn-sm" href="mosaic_hub.php" target="_blank" rel="noopener">Hub</a>
+      <a class="btn btn-outline-light btn-sm" href="portal_insights.php" target="_blank" rel="noopener">Kennzahlen &amp; A11y</a>
       <a class="btn btn-outline-light btn-sm" href="teachers.php" target="_blank" rel="noopener">Lehrer-Portal</a>
       <a class="btn btn-outline-light btn-sm" href="student_parent.php" target="_blank" rel="noopener">Schüler &amp; Eltern</a>
       <a class="btn btn-outline-light btn-sm" href="display.php" target="_blank" rel="noopener">Monitor-Board</a>
@@ -677,12 +721,24 @@ if (!empty($_GET['edit_event'])) {
           <div style="font-size:2rem; font-weight:800; color:var(--mosaic-wine);"><?= count($events) ?></div>
         </div>
         <div class="surface">
-          <div style="color:var(--mosaic-muted); font-size:0.88rem;">Schülerprofile</div>
-          <div style="font-size:2rem; font-weight:800; color:var(--mosaic-wine);"><?= count($students) ?></div>
+          <div style="color:var(--mosaic-muted); font-size:0.88rem;">Offene Aufgaben / Anfragen</div>
+          <div style="font-size:2rem; font-weight:800; color:var(--mosaic-wine);"><?= $openTasksCount ?> / <?= $openSupportCount ?></div>
         </div>
         <div class="surface">
-          <div style="color:var(--mosaic-muted); font-size:0.88rem;">Klassenbuch-Einträge</div>
-          <div style="font-size:2rem; font-weight:800; color:var(--mosaic-wine);"><?= count($classbook) ?></div>
+          <div style="color:var(--mosaic-muted); font-size:0.88rem;">Schüler / Klassenbuch</div>
+          <div style="font-size:2rem; font-weight:800; color:var(--mosaic-wine);"><?= count($students) ?> / <?= count($classbook) ?></div>
+        </div>
+      </div>
+
+      <div class="surface" style="margin-top:18px;">
+        <h2 style="margin:0 0 8px; font-size:1.15rem; color:var(--mosaic-plum);">Weitere Arbeitsbereiche (Schema v4)</h2>
+        <p style="margin:0 0 12px; color:var(--mosaic-muted); font-size:0.92rem;">
+          Aufgaben, interne Nachrichten, Ressourcen, Räume sowie vertrauliche Gesprächsanfragen pflegst du im <strong>Mosaic Hub</strong>, Kennzahlen und Audit-Protokolle unter <strong>Kennzahlen &amp; A11y</strong>.
+        </p>
+        <div style="display:flex; gap:10px; flex-wrap:wrap;">
+          <a class="btn" style="background:var(--mosaic-wine); color:#fff;" href="mosaic_hub.php?sec=tasks">Aufgaben öffnen</a>
+          <a class="btn" style="background:var(--mosaic-wine); color:#fff;" href="mosaic_hub.php?sec=support">Gesprächsanfragen</a>
+          <a class="btn" style="border:1px solid var(--mosaic-line);" href="portal_insights.php">Kennzahlen &amp; Audit-Log</a>
         </div>
       </div>
 
@@ -1049,7 +1105,7 @@ if (!empty($_GET['edit_event'])) {
                   <?= (int) $sl['duration_sec'] ?>s · <?= h((string) $sl['audience']) ?> · <?= (int) $sl['visible'] === 1 ? 'Aktiv' : 'Ausgeblendet' ?>
                 </div>
               </div>
-              <div style="display:flex; gap:6px;">
+              <div style="display:flex; gap:6px; flex-wrap:wrap;">
                 <form method="post">
                   <input type="hidden" name="csrf_token" value="<?= h(csrfToken()) ?>">
                   <input type="hidden" name="tab" value="monitors">
@@ -1090,7 +1146,7 @@ if (!empty($_GET['edit_event'])) {
         <div class="surface">
           <h2 style="margin:0 0 12px; font-size:1.2rem; color:var(--mosaic-plum);">Backup &amp; Export</h2>
           <p style="color:var(--mosaic-muted); font-size:0.92rem;">
-            Lade einen JSON-Snapshot aller Termine, Pausen-Einträge, Schülerprofile, Klassenbuch-Einträge, Folien, Blöcke und Einstellungen herunter. Für vollständige SQL-Dumps inkl. Passwort-Hashes nutze zusätzlich das Server-Backup-Skript unter <code>/var/backups/mosaic/</code>.
+            Lade einen JSON-Snapshot aller Termine, Pausen-Einträge, Schülerprofile, Klassenbuch-Einträge, Folien, Blöcke, Aufgaben, Ressourcen, Räume und Einstellungen herunter. Für vollständige SQL-Dumps inkl. Passwort-Hashes nutze zusätzlich das Server-Backup-Skript unter <code>/var/backups/mosaic/</code>.
           </p>
           <a class="btn" style="background:var(--mosaic-wine); color:#fff;" href="admin.php?export=json">JSON-Snapshot herunterladen</a>
         </div>
@@ -1099,7 +1155,7 @@ if (!empty($_GET['edit_event'])) {
     <?php elseif ($activeTab === 'calendar'): ?>
       <div class="grid-2">
         <div class="surface">
-          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
             <h2 style="margin:0; font-size:1.2rem; color:var(--mosaic-plum);"><?= h(date('F Y', $firstTs)) ?></h2>
             <div style="display:flex; gap:6px;">
               <a class="btn btn-sm" style="border:1px solid var(--mosaic-line);" href="?tab=calendar&amp;ym=<?= h($prevYm) ?>">←</a>
@@ -1191,7 +1247,7 @@ if (!empty($_GET['edit_event'])) {
                   <span class="tag"><?= h((string) $ev['category']) ?></span>
                   <strong style="margin-left:6px;"><?= h((string) $ev['title']) ?></strong>
                 </div>
-                <div style="display:flex; gap:6px;">
+                <div style="display:flex; gap:6px; flex-wrap:wrap;">
                   <a class="btn btn-sm" style="border:1px solid var(--mosaic-line);" href="?tab=calendar&amp;edit_event=<?= urlencode((string) $ev['id']) ?>">Bearbeiten</a>
                   <form method="post" onsubmit="return confirm('Termin löschen?');">
                     <input type="hidden" name="csrf_token" value="<?= h(csrfToken()) ?>">
@@ -1314,7 +1370,7 @@ if (!empty($_GET['edit_event'])) {
               <span class="tag"><?= h((string) $blk['block_type']) ?></span>
               <strong style="margin-left:6px;"><?= h((string) $blk['title']) ?></strong>
             </div>
-            <div style="display:flex; gap:6px;">
+            <div style="display:flex; gap:6px; flex-wrap:wrap;">
               <form method="post">
                 <input type="hidden" name="csrf_token" value="<?= h(csrfToken()) ?>">
                 <input type="hidden" name="tab" value="builder">

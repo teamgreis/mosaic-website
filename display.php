@@ -11,10 +11,21 @@ function dh(string $v): string
     return htmlspecialchars($v, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
 }
 
-$layout = ($_GET['layout'] ?? 'split') === 'grid' ? 'grid' : 'split';
-$audience = in_array($_GET['audience'] ?? 'public', ['public', 'teachers', 'all'], true)
-    ? (string) $_GET['audience']
-    : 'public';
+function resolveSafeDisplayImage(string $rawPath): ?string
+{
+    $p = trim($rawPath);
+    if ($p === '') {
+        return null;
+    }
+    if (preg_match('#^(https?:)?//#i', $p) || str_contains($p, '..')) {
+        return null;
+    }
+    $clean = ltrim($p, '/');
+    if ($clean === '' || !is_file(__DIR__ . '/' . $clean)) {
+        return null;
+    }
+    return $clean;
+}
 
 $db = mosaicDb();
 
@@ -39,324 +50,335 @@ $announcement = array_merge([
     'text' => '',
 ], $metaMap['announcement'] ?? []);
 
-$today = date('Y-m-d');
+$audience = strtolower((string) ($_GET['audience'] ?? 'all'));
+if (!in_array($audience, ['all', 'public', 'teachers'], true)) {
+    $audience = 'all';
+}
+
+$layout = strtolower((string) ($_GET['layout'] ?? 'split'));
+if (!in_array($layout, ['split', 'grid'], true)) {
+    $layout = 'split';
+}
+
+$sql = "SELECT * FROM `mosaic_slides` WHERE `visible` = 1";
+$params = [];
+if ($audience === 'public') {
+    $sql .= " AND `audience` IN ('both', 'public')";
+} elseif ($audience === 'teachers') {
+    $sql .= " AND `audience` IN ('both', 'teachers')";
+}
+$sql .= " ORDER BY `sort_order` ASC, `id` ASC";
+
+$stmt = $db->prepare($sql);
+$stmt->execute($params);
+$slides = $stmt->fetchAll();
+
 $evStmt = $db->prepare(
-    "SELECT `title`, `event_date`, `start_time`, `end_time`, `location`, `category`
+    "SELECT `id`, `title`, `event_date`, `start_time`, `end_time`, `location`, `category`
      FROM `mosaic_events`
      WHERE `event_date` >= :today
      ORDER BY `event_date` ASC, `start_time` ASC
      LIMIT 6"
 );
-$evStmt->execute([':today' => $today]);
+$evStmt->execute([':today' => date('Y-m-d')]);
 $upcomingEvents = $evStmt->fetchAll();
-
-$slideRows = $db->query(
-    "SELECT `id`, `title`, `badge`, `body`, `image_url`, `duration_sec`, `audience`
-     FROM `mosaic_slides`
-     WHERE `visible` = 1
-     ORDER BY `sort_order` ASC, `id` ASC"
-)->fetchAll();
-
-$slides = array_values(array_filter($slideRows, static function (array $s) use ($audience): bool {
-    $aud = (string) ($s['audience'] ?? 'both');
-    if ($audience === 'all') {
-        return true;
-    }
-    if ($audience === 'teachers') {
-        return in_array($aud, ['teachers', 'both', 'public'], true);
-    }
-    return in_array($aud, ['public', 'both'], true);
-}));
-
-if (empty($slides)) {
-    $slides[] = [
-        'id' => 'fallback',
-        'title' => 'Willkommen im Mosaic Safe Space',
-        'badge' => 'Safe Space',
-        'body' => (string) $settings['school_line'],
-        'image_url' => is_file(__DIR__ . '/assets/mosaic-banner.png') ? 'assets/mosaic-banner.png' : '',
-        'duration_sec' => 12,
-        'audience' => 'both',
-    ];
-}
 
 $p1 = preg_match('/^#[0-9a-fA-F]{6}$/', (string) $settings['accent_primary']) ? (string) $settings['accent_primary'] : '#6e1d36';
 $p2 = preg_match('/^#[0-9a-fA-F]{6}$/', (string) $settings['accent_secondary']) ? (string) $settings['accent_secondary'] : '#36163b';
+
+$slidesPayload = [];
+foreach ($slides as $sl) {
+    $slidesPayload[] = [
+        'id' => (string) $sl['id'],
+        'title' => (string) $sl['title'],
+        'badge' => (string) $sl['badge'],
+        'body' => (string) $sl['body'],
+        'image' => resolveSafeDisplayImage((string) ($sl['image_url'] ?? '')),
+        'duration' => max(4, min(120, (int) ($sl['duration_sec'] ?? 12))),
+        'audience' => (string) $sl['audience'],
+    ];
+}
 ?>
 <!doctype html>
 <html lang="de">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="refresh" content="90">
-  <title><?= dh((string) $settings['site_title']) ?> – Monitor</title>
+  <title>Monitor-Board – <?= dh((string) $settings['site_title']) ?></title>
   <link rel="stylesheet" href="assets/style.css">
   <style>
     :root {
       --mosaic-wine: <?= dh($p1) ?>;
       --mosaic-plum: <?= dh($p2) ?>;
     }
-    body.kiosk {
-      margin: 0;
-      min-height: 100vh;
-      background: #120813;
+    body.kiosk-body {
+      background: #140b18;
       color: #fff;
+      min-height: 100vh;
       display: flex;
       flex-direction: column;
-      overflow-x: hidden;
     }
     .kiosk-top {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      padding: 16px 32px;
       background: linear-gradient(135deg, var(--mosaic-wine), var(--mosaic-plum));
-      gap: 20px;
-      flex-wrap: wrap;
-    }
-    .kiosk-controls {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      flex-wrap: wrap;
-    }
-    .kiosk-btn {
-      background: rgba(255, 255, 255, 0.14);
-      color: #fff;
-      border: 1px solid rgba(255, 255, 255, 0.35);
-      border-radius: 10px;
-      padding: 7px 12px;
-      font-size: 0.85rem;
-      font-weight: 700;
-      text-decoration: none;
-      cursor: pointer;
-    }
-    .kiosk-btn.is-active {
-      background: #fff;
-      color: var(--mosaic-plum);
-      border-color: #fff;
-    }
-    .kiosk-clock {
-      font-size: clamp(1.35rem, 2.2vw, 2rem);
-      font-weight: 800;
-      letter-spacing: 0.04em;
-      white-space: nowrap;
+      padding: 14px 0;
+      border-bottom: 1px solid rgba(255,255,255,0.14);
     }
     .kiosk-main {
       flex: 1;
       display: grid;
-      grid-template-columns: minmax(0, 1.55fr) minmax(300px, 1fr);
-      gap: 28px;
-      padding: 28px 32px;
-      align-items: start;
+      grid-template-columns: minmax(0, 1fr);
+      gap: 20px;
+      padding-top: 22px;
+      padding-bottom: 24px;
     }
-    .kiosk-main.is-grid {
-      grid-template-columns: minmax(0, 1.7fr) minmax(300px, 1fr);
+    @media (min-width: 960px) {
+      .kiosk-main--split {
+        grid-template-columns: minmax(0, 1.55fr) minmax(280px, 1fr);
+      }
     }
-    .slide-stage, .side-board {
-      background: rgba(255, 255, 255, 0.05);
-      border: 1px solid rgba(255, 255, 255, 0.14);
-      border-radius: 22px;
-      padding: 26px 28px;
-    }
-    .slide-panel { display: none; }
-    .slide-panel.is-active { display: block; }
-    .static-cards {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
-      gap: 16px;
-    }
-    .static-card {
-      background: rgba(255, 255, 255, 0.04);
-      border: 1px solid rgba(255, 255, 255, 0.12);
-      border-radius: 16px;
-      padding: 18px;
+    .slide-stage {
+      background: #211229;
+      border: 1px solid rgba(255,255,255,0.15);
+      border-radius: 20px;
+      padding: 24px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      min-height: 300px;
+      min-width: 0;
+      overflow-wrap: anywhere;
     }
     .slide-img {
-      display: block;
       width: 100%;
-      max-height: 220px;
+      max-height: 240px;
       object-fit: contain;
-      background: #0d050e;
       border-radius: 14px;
-      margin-bottom: 18px;
-      padding: 8px;
+      margin: 14px 0;
+      background: rgba(255,255,255,0.04);
     }
-    .static-img {
-      display: block;
-      width: 100%;
-      max-height: 120px;
-      object-fit: contain;
-      background: #0d050e;
-      border-radius: 10px;
-      margin-bottom: 12px;
-      padding: 6px;
+    .side-panel {
+      background: #211229;
+      border: 1px solid rgba(255,255,255,0.15);
+      border-radius: 20px;
+      padding: 20px;
+      min-width: 0;
+      overflow-wrap: anywhere;
     }
-    .board-item {
-      padding: 14px 0;
-      border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+    .kiosk-ev {
+      border-bottom: 1px solid rgba(255,255,255,0.1);
+      padding: 10px 0;
     }
-    .board-item:last-child { border-bottom: none; padding-bottom: 0; }
-    .ticker {
-      background: var(--mosaic-wine);
-      padding: 11px 32px;
-      font-size: 0.92rem;
-      display: flex;
-      justify-content: space-between;
+    .kiosk-ev:last-child { border-bottom: none; }
+    .kiosk-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
       gap: 16px;
-      flex-wrap: wrap;
     }
-    @media (max-width: 900px) {
-      .kiosk-main {
-        grid-template-columns: 1fr;
-        padding: 18px 16px;
-        gap: 18px;
+    @media (min-width: 768px) {
+      .kiosk-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
       }
-      .kiosk-top, .ticker {
-        padding-left: 16px;
-        padding-right: 16px;
-      }
+    }
+    .kiosk-footer {
+      background: #1b0f22;
+      border-top: 1px solid rgba(255,255,255,0.12);
+      padding: 12px 0;
+      font-size: 0.9rem;
+    }
+    .chip-link {
+      color: #fff;
+      text-decoration: none;
+      font-size: 0.82rem;
+      padding: 5px 10px;
+      border-radius: 999px;
+      border: 1px solid rgba(255,255,255,0.28);
+      white-space: nowrap;
+    }
+    .chip-link.is-active {
+      background: #fff;
+      color: var(--mosaic-plum);
+      font-weight: 700;
     }
   </style>
 </head>
-<body class="kiosk">
-  <header class="kiosk-top">
-    <div>
-      <strong style="font-size:1.2rem;"><?= dh((string) $settings['site_title']) ?></strong>
-      <div style="font-size:0.88rem; opacity:0.88;">
-        <?= dh((string) $settings['school_line']) ?> · Kombiniertes Monitor-Board
+<body class="kiosk-body">
+<header class="kiosk-top">
+  <div class="container header-inner">
+    <div style="min-width:0;">
+      <strong><?= dh((string) $settings['site_title']) ?> – Monitor-Board</strong>
+      <span class="brand-sub" style="color:rgba(255,255,255,0.82);"><?= dh((string) $settings['school_line']) ?></span>
+    </div>
+    <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+      <a class="chip-link <?= $layout === 'split' ? 'is-active' : '' ?>" href="?audience=<?= dh($audience) ?>&amp;layout=split">Rotation</a>
+      <a class="chip-link <?= $layout === 'grid' ? 'is-active' : '' ?>" href="?audience=<?= dh($audience) ?>&amp;layout=grid">Alle Folien</a>
+      <a class="chip-link <?= $audience === 'all' ? 'is-active' : '' ?>" href="?audience=all&amp;layout=<?= dh($layout) ?>">Alle</a>
+      <a class="chip-link <?= $audience === 'public' ? 'is-active' : '' ?>" href="?audience=public&amp;layout=<?= dh($layout) ?>">Öffentlich</a>
+      <a class="chip-link <?= $audience === 'teachers' ? 'is-active' : '' ?>" href="?audience=teachers&amp;layout=<?= dh($layout) ?>">Lehrer</a>
+      <?php if ($layout === 'split'): ?>
+        <button id="togglePauseBtn" class="chip-link" style="background:transparent; cursor:pointer;" type="button">Pause</button>
+      <?php endif; ?>
+      <strong id="kioskClock" style="font-variant-numeric:tabular-nums; margin-left:4px;"><?= dh(date('H:i')) ?></strong>
+    </div>
+  </div>
+</header>
+
+<main class="container <?= $layout === 'split' ? 'kiosk-main kiosk-main--split' : 'kiosk-main' ?>">
+  <?php if (empty($slidesPayload)): ?>
+    <div class="slide-stage">
+      <div>
+        <span class="tag">Hinweis</span>
+        <h1 style="margin:12px 0 8px;">Aktuell keine aktiven Folien</h1>
+        <p style="opacity:0.85;">Im Team-Studio unter <strong>Monitor-Board</strong> können Folien angelegt und aktiviert werden.</p>
       </div>
     </div>
-
-    <div class="kiosk-controls">
-      <a class="kiosk-btn <?= $layout === 'split' ? 'is-active' : '' ?>" href="?layout=split&amp;audience=<?= dh($audience) ?>">Rotation</a>
-      <a class="kiosk-btn <?= $layout === 'grid' ? 'is-active' : '' ?>" href="?layout=grid&amp;audience=<?= dh($audience) ?>">Alle Folien</a>
-      <?php if ($layout === 'split' && count($slides) > 1): ?>
-        <button class="kiosk-btn" type="button" id="toggle-rotation">Pause</button>
-      <?php endif; ?>
-      <div class="kiosk-clock" id="kiosk-clock"><?= dh(date('H:i')) ?></div>
-    </div>
-  </header>
-
-  <main class="kiosk-main <?= $layout === 'grid' ? 'is-grid' : '' ?>">
-    <?php if ($layout === 'split'): ?>
-      <section class="slide-stage" aria-live="polite">
-        <?php foreach ($slides as $idx => $sl):
-            $dur = max(4, min(120, (int) ($sl['duration_sec'] ?? 12)));
-            $img = trim((string) ($sl['image_url'] ?? ''));
-            $safeImg = ($img !== '' && !str_contains($img, '..') && is_file(__DIR__ . '/' . $img)) ? $img : '';
-        ?>
-          <article class="slide-panel <?= $idx === 0 ? 'is-active' : '' ?>" data-duration="<?= $dur ?>">
-            <?php if ($safeImg !== ''): ?>
-              <img class="slide-img" src="<?= dh($safeImg) ?>" alt="">
+  <?php elseif ($layout === 'grid'): ?>
+    <div class="kiosk-grid">
+      <?php foreach ($slidesPayload as $sl): ?>
+        <article class="slide-stage" style="min-height:auto;">
+          <div>
+            <span class="tag"><?= dh($sl['badge']) ?></span>
+            <h2 style="margin:10px 0 6px; font-size:1.35rem;"><?= dh($sl['title']) ?></h2>
+            <?php if ($sl['image'] !== null): ?>
+              <img class="slide-img" src="<?= dh($sl['image']) ?>" alt="<?= dh($sl['title']) ?>">
             <?php endif; ?>
-            <span class="tag"><?= dh((string) ($sl['badge'] ?? 'Info')) ?></span>
-            <h1 style="margin:12px 0 10px; font-size:clamp(1.5rem, 2.6vw, 2.2rem); color:#fff;">
-              <?= dh((string) ($sl['title'] ?? '')) ?>
-            </h1>
-            <p style="font-size:clamp(1rem, 1.4vw, 1.2rem); line-height:1.55; color:rgba(255,255,255,0.9); margin:0;">
-              <?= nl2br(dh((string) ($sl['body'] ?? ''))) ?>
-            </p>
-          </article>
-        <?php endforeach; ?>
-      </section>
-    <?php else: ?>
-      <section class="slide-stage">
-        <h1 style="margin:0 0 16px; font-size:1.35rem; color:#fff;">Aktuelle Info-Folien</h1>
-        <div class="static-cards">
-          <?php foreach ($slides as $sl):
-              $img = trim((string) ($sl['image_url'] ?? ''));
-              $safeImg = ($img !== '' && !str_contains($img, '..') && is_file(__DIR__ . '/' . $img)) ? $img : '';
-          ?>
-            <article class="static-card">
-              <?php if ($safeImg !== ''): ?>
-                <img class="static-img" src="<?= dh($safeImg) ?>" alt="">
-              <?php endif; ?>
-              <span class="tag"><?= dh((string) ($sl['badge'] ?? 'Info')) ?></span>
-              <h2 style="margin:10px 0 6px; color:#fff; font-size:1.15rem;"><?= dh((string) ($sl['title'] ?? '')) ?></h2>
-              <p style="margin:0; color:rgba(255,255,255,0.88); font-size:0.95rem;"><?= nl2br(dh((string) ($sl['body'] ?? ''))) ?></p>
-            </article>
-          <?php endforeach; ?>
-        </div>
-      </section>
-    <?php endif; ?>
+            <?php if ($sl['body'] !== ''): ?>
+              <p style="margin:0; font-size:1rem; opacity:0.92;"><?= nl2br(dh($sl['body'])) ?></p>
+            <?php endif; ?>
+          </div>
+          <div style="margin-top:14px; font-size:0.8rem; opacity:0.7;">
+            Zielgruppe: <?= dh($sl['audience']) ?> · <?= (int) $sl['duration'] ?>s
+          </div>
+        </article>
+      <?php endforeach; ?>
+    </div>
+  <?php else: ?>
+    <section class="slide-stage" aria-live="polite">
+      <div>
+        <span id="slideBadge" class="tag"><?= dh($slidesPayload[0]['badge']) ?></span>
+        <h1 id="slideTitle" style="margin:14px 0 10px; font-size:clamp(1.5rem, 3.4vw, 2.4rem); line-height:1.15;">
+          <?= dh($slidesPayload[0]['title']) ?>
+        </h1>
+        <img id="slideImage"
+             class="slide-img"
+             src="<?= dh($slidesPayload[0]['image'] ?? '') ?>"
+             alt="<?= dh($slidesPayload[0]['title']) ?>"
+             style="<?= $slidesPayload[0]['image'] !== null ? '' : 'display:none;' ?>">
+        <p id="slideBody" style="margin:0; font-size:1.1rem; line-height:1.55; opacity:0.92;">
+          <?= nl2br(dh($slidesPayload[0]['body'])) ?>
+        </p>
+      </div>
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap; margin-top:20px; font-size:0.85rem; opacity:0.75;">
+        <span id="slideCounter">Folie 1 von <?= count($slidesPayload) ?></span>
+        <span id="slideStatus">Automatische Rotation aktiv</span>
+      </div>
+    </section>
 
-    <aside class="side-board">
-      <h2 style="margin:0 0 10px; font-size:1.25rem; color:#fff;">Nächste Termine</h2>
+    <aside class="side-panel">
+      <h2 style="margin:0 0 12px; font-size:1.15rem;">Nächste Termine</h2>
       <?php if (empty($upcomingEvents)): ?>
-        <p style="margin:0; color:rgba(255,255,255,0.75);">Aktuell keine kommenden Termine eingetragen.</p>
+        <p style="margin:0; opacity:0.75; font-size:0.92rem;">Keine anstehenden Termine eingetragen.</p>
       <?php else: ?>
         <?php foreach ($upcomingEvents as $ev): ?>
-          <div class="board-item">
-            <div style="font-weight:700; font-size:1.02rem;"><?= dh((string) $ev['title']) ?></div>
-            <div style="font-size:0.88rem; color:rgba(255,255,255,0.78); margin-top:4px;">
+          <div class="kiosk-ev">
+            <div style="font-size:0.8rem; opacity:0.75;">
               <?= dh((string) $ev['event_date']) ?>
               <?= (string) $ev['start_time'] !== '' ? ' · ' . dh((string) $ev['start_time']) : '' ?>
-              <?= (string) $ev['location'] !== '' ? ' · ' . dh((string) $ev['location']) : '' ?>
             </div>
+            <strong><?= dh((string) $ev['title']) ?></strong>
+            <?php if ((string) $ev['location'] !== ''): ?>
+              <div style="font-size:0.84rem; opacity:0.8;"><?= dh((string) $ev['location']) ?></div>
+            <?php endif; ?>
           </div>
         <?php endforeach; ?>
       <?php endif; ?>
     </aside>
-  </main>
+  <?php endif; ?>
+</main>
 
-  <footer class="ticker">
-    <span>
-      <?php if (!empty($announcement['enabled']) && ((string) $announcement['title'] !== '' || (string) $announcement['text'] !== '')): ?>
-        <strong><?= dh((string) $announcement['title']) ?>:</strong> <?= dh((string) $announcement['text']) ?>
-      <?php else: ?>
-        Mosaic Safe Space · <?= dh((string) $settings['school_line']) ?>
-      <?php endif; ?>
-    </span>
-    <span><?= dh(date('d.m.Y')) ?></span>
-  </footer>
+<footer class="kiosk-footer">
+  <div class="container footer-inner" style="color:rgba(255,255,255,0.85);">
+    <?php if (!empty($announcement['enabled']) && ((string) $announcement['title'] !== '' || (string) $announcement['text'] !== '')): ?>
+      <span><strong><?= dh((string) $announcement['title']) ?>:</strong> <?= dh((string) $announcement['text']) ?></span>
+    <?php else: ?>
+      <span><?= dh((string) $settings['site_title']) ?> · <?= dh((string) $settings['school_line']) ?></span>
+    <?php endif; ?>
+    <a style="color:#fff;" href="index.php">Zur Startseite</a>
+  </div>
+</footer>
 
-  <script>
-    (function () {
-      const clockEl = document.getElementById('kiosk-clock');
-      function tickClock() {
-        const now = new Date();
-        clockEl.textContent = now.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
+<script>
+(function () {
+  const clockEl = document.getElementById('kioskClock');
+  function tickClock() {
+    if (!clockEl) return;
+    const now = new Date();
+    clockEl.textContent = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  }
+  tickClock();
+  setInterval(tickClock, 15000);
+
+  setInterval(function () {
+    window.location.reload();
+  }, 90000);
+
+  const slides = <?= json_encode($slidesPayload, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG) ?>;
+  const isSplit = <?= $layout === 'split' ? 'true' : 'false' ?>;
+  if (!isSplit || !Array.isArray(slides) || slides.length <= 1) return;
+
+  let idx = 0;
+  let paused = false;
+  let timer = null;
+
+  const badgeEl = document.getElementById('slideBadge');
+  const titleEl = document.getElementById('slideTitle');
+  const imgEl = document.getElementById('slideImage');
+  const bodyEl = document.getElementById('slideBody');
+  const counterEl = document.getElementById('slideCounter');
+  const statusEl = document.getElementById('slideStatus');
+  const pauseBtn = document.getElementById('togglePauseBtn');
+
+  function renderSlide(i) {
+    const s = slides[i];
+    if (!s) return;
+    if (badgeEl) badgeEl.textContent = s.badge || 'Info';
+    if (titleEl) titleEl.textContent = s.title || '';
+    if (bodyEl) bodyEl.textContent = s.body || '';
+    if (imgEl) {
+      if (s.image) {
+        imgEl.src = s.image;
+        imgEl.alt = s.title || '';
+        imgEl.style.display = '';
+      } else {
+        imgEl.style.display = 'none';
       }
-      tickClock();
-      setInterval(tickClock, 15000);
+    }
+    if (counterEl) counterEl.textContent = 'Folie ' + (i + 1) + ' von ' + slides.length;
+  }
 
-      const panels = Array.from(document.querySelectorAll('.slide-panel'));
-      const toggleBtn = document.getElementById('toggle-rotation');
-      if (panels.length > 1) {
-        let idx = 0;
-        let paused = false;
-        let timerId = null;
+  function scheduleNext() {
+    if (timer) clearTimeout(timer);
+    if (paused) return;
+    const durMs = Math.max(4, Math.min(120, Number(slides[idx]?.duration || 12))) * 1000;
+    timer = setTimeout(function () {
+      idx = (idx + 1) % slides.length;
+      renderSlide(idx);
+      scheduleNext();
+    }, durMs);
+  }
 
-        function scheduleNext() {
-          if (timerId) {
-            clearTimeout(timerId);
-          }
-          if (paused) {
-            return;
-          }
-          const durSec = parseInt(panels[idx].dataset.duration || '12', 10);
-          timerId = setTimeout(() => {
-            panels[idx].classList.remove('is-active');
-            idx = (idx + 1) % panels.length;
-            panels[idx].classList.add('is-active');
-            scheduleNext();
-          }, durSec * 1000);
-        }
-
-        if (toggleBtn) {
-          toggleBtn.addEventListener('click', () => {
-            paused = !paused;
-            toggleBtn.textContent = paused ? 'Weiter' : 'Pause';
-            if (!paused) {
-              scheduleNext();
-            }
-          });
-        }
-
-        scheduleNext();
+  if (pauseBtn) {
+    pauseBtn.addEventListener('click', function () {
+      paused = !paused;
+      pauseBtn.textContent = paused ? 'Weiter' : 'Pause';
+      if (statusEl) {
+        statusEl.textContent = paused ? 'Rotation pausiert' : 'Automatische Rotation aktiv';
       }
-    })();
-  </script>
+      if (!paused) scheduleNext();
+    });
+  }
+
+  scheduleNext();
+})();
+</script>
 </body>
 </html>

@@ -4,7 +4,7 @@ declare(strict_types=1);
 const MOSAIC_DATA_DIR = __DIR__ . '/data';
 const MOSAIC_CONFIG_FILE = MOSAIC_DATA_DIR . '/config.php';
 const MOSAIC_LEGACY_CONTENT_FILE = MOSAIC_DATA_DIR . '/content.json';
-const MOSAIC_LATEST_SCHEMA_VERSION = 3;
+const MOSAIC_LATEST_SCHEMA_VERSION = 4;
 
 function mosaicLoadConfig(): ?array
 {
@@ -260,7 +260,6 @@ function runMosaicMigrations(PDO $db): void
     }
 
     if ($current < 3) {
-        // Schülerverwaltung für Safe-Space-Gruppen, Teilnahme & Zuordnung
         $db->exec(
             "CREATE TABLE IF NOT EXISTS `mosaic_students` (
               `id` VARCHAR(40) NOT NULL,
@@ -277,7 +276,6 @@ function runMosaicMigrations(PDO $db): void
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
         );
 
-        // Zuordnung zwischen Eltern-Account und Schülern
         $db->exec(
             "CREATE TABLE IF NOT EXISTS `mosaic_parent_students` (
               `id` INT UNSIGNED NOT NULL AUTO_INCREMENT,
@@ -290,7 +288,6 @@ function runMosaicMigrations(PDO $db): void
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
         );
 
-        // Safe-Space-Klassenbuch: Runden/Treffen, Anwesenheit, Stimmung, Themen & Nachfasspunkte
         $db->exec(
             "CREATE TABLE IF NOT EXISTS `mosaic_classbook_entries` (
               `id` VARCHAR(40) NOT NULL,
@@ -316,6 +313,294 @@ function runMosaicMigrations(PDO $db): void
         mosaicSetSchemaVersion($db, 3);
         $current = 3;
     }
+
+    if ($current < 4) {
+        // Granulares Berechtigungsmodell (Rollen- & Nutzerrechte)
+        $db->exec(
+            "CREATE TABLE IF NOT EXISTS `mosaic_permissions` (
+              `perm_key` VARCHAR(80) NOT NULL,
+              `description` VARCHAR(200) NOT NULL DEFAULT '',
+              PRIMARY KEY (`perm_key`)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
+        );
+
+        $db->exec(
+            "CREATE TABLE IF NOT EXISTS `mosaic_role_permissions` (
+              `role` VARCHAR(32) NOT NULL,
+              `perm_key` VARCHAR(80) NOT NULL,
+              PRIMARY KEY (`role`, `perm_key`)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
+        );
+
+        $db->exec(
+            "CREATE TABLE IF NOT EXISTS `mosaic_user_permissions` (
+              `user_id` INT UNSIGNED NOT NULL,
+              `perm_key` VARCHAR(80) NOT NULL,
+              `allowed` TINYINT(1) NOT NULL DEFAULT 1,
+              PRIMARY KEY (`user_id`, `perm_key`)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
+        );
+
+        // Audit-Log & Benachrichtigungen & Nachrichten
+        $db->exec(
+            "CREATE TABLE IF NOT EXISTS `mosaic_audit_logs` (
+              `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+              `actor_user` VARCHAR(64) NOT NULL DEFAULT '',
+              `action_key` VARCHAR(80) NOT NULL,
+              `target_type` VARCHAR(60) NOT NULL DEFAULT '',
+              `target_id` VARCHAR(80) NOT NULL DEFAULT '',
+              `details` VARCHAR(255) NOT NULL DEFAULT '',
+              `created_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+              PRIMARY KEY (`id`),
+              KEY `idx_audit_created` (`created_at`)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
+        );
+
+        $db->exec(
+            "CREATE TABLE IF NOT EXISTS `mosaic_notifications` (
+              `id` VARCHAR(40) NOT NULL,
+              `recipient_user` VARCHAR(64) NOT NULL,
+              `title` VARCHAR(180) NOT NULL,
+              `body` TEXT NOT NULL,
+              `link_url` VARCHAR(255) NOT NULL DEFAULT '',
+              `is_read` TINYINT(1) NOT NULL DEFAULT 0,
+              `created_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+              PRIMARY KEY (`id`),
+              KEY `idx_notif_user_read` (`recipient_user`, `is_read`)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
+        );
+
+        $db->exec(
+            "CREATE TABLE IF NOT EXISTS `mosaic_messages` (
+              `id` VARCHAR(40) NOT NULL,
+              `sender_user` VARCHAR(64) NOT NULL,
+              `recipient_user` VARCHAR(64) NOT NULL,
+              `subject` VARCHAR(180) NOT NULL,
+              `body` TEXT NOT NULL,
+              `read_at` TIMESTAMP NULL DEFAULT NULL,
+              `created_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+              PRIMARY KEY (`id`),
+              KEY `idx_msg_recipient` (`recipient_user`, `created_at`)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
+        );
+
+        // Aufgaben & Kommentare
+        $db->exec(
+            "CREATE TABLE IF NOT EXISTS `mosaic_tasks` (
+              `id` VARCHAR(40) NOT NULL,
+              `title` VARCHAR(200) NOT NULL,
+              `project_area` VARCHAR(80) NOT NULL DEFAULT 'Safe Space',
+              `priority` VARCHAR(20) NOT NULL DEFAULT 'normal',
+              `status` VARCHAR(24) NOT NULL DEFAULT 'open',
+              `assignee_user` VARCHAR(64) NOT NULL DEFAULT '',
+              `due_date` DATE DEFAULT NULL,
+              `description` TEXT NOT NULL,
+              `created_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+              PRIMARY KEY (`id`),
+              KEY `idx_task_status` (`status`, `priority`)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
+        );
+
+        $db->exec(
+            "CREATE TABLE IF NOT EXISTS `mosaic_task_comments` (
+              `id` VARCHAR(40) NOT NULL,
+              `task_id` VARCHAR(40) NOT NULL,
+              `author_user` VARCHAR(64) NOT NULL,
+              `comment_text` TEXT NOT NULL,
+              `created_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+              PRIMARY KEY (`id`),
+              KEY `idx_tc_task` (`task_id`)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
+        );
+
+        // Ressourcen, Räume, Raumreservierungen & Veranstaltungsanmeldungen
+        $db->exec(
+            "CREATE TABLE IF NOT EXISTS `mosaic_resources` (
+              `id` VARCHAR(40) NOT NULL,
+              `category` VARCHAR(80) NOT NULL DEFAULT 'Allgemein',
+              `title` VARCHAR(200) NOT NULL,
+              `summary` TEXT NOT NULL,
+              `contact_info` VARCHAR(200) NOT NULL DEFAULT '',
+              `audience` VARCHAR(30) NOT NULL DEFAULT 'all',
+              `published` TINYINT(1) NOT NULL DEFAULT 1,
+              `updated_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+              PRIMARY KEY (`id`),
+              KEY `idx_res_cat` (`category`, `published`)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
+        );
+
+        $db->exec(
+            "CREATE TABLE IF NOT EXISTS `mosaic_rooms` (
+              `id` VARCHAR(40) NOT NULL,
+              `name` VARCHAR(120) NOT NULL,
+              `location` VARCHAR(120) NOT NULL DEFAULT '',
+              `capacity` INT NOT NULL DEFAULT 10,
+              `equipment` VARCHAR(255) NOT NULL DEFAULT '',
+              `active` TINYINT(1) NOT NULL DEFAULT 1,
+              PRIMARY KEY (`id`)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
+        );
+
+        $db->exec(
+            "CREATE TABLE IF NOT EXISTS `mosaic_room_bookings` (
+              `id` VARCHAR(40) NOT NULL,
+              `room_id` VARCHAR(40) NOT NULL,
+              `booking_date` DATE NOT NULL,
+              `start_time` VARCHAR(10) NOT NULL,
+              `end_time` VARCHAR(10) NOT NULL,
+              `purpose` VARCHAR(200) NOT NULL,
+              `booked_by` VARCHAR(64) NOT NULL DEFAULT '',
+              PRIMARY KEY (`id`),
+              KEY `idx_rb_room_date` (`room_id`, `booking_date`)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
+        );
+
+        $db->exec(
+            "CREATE TABLE IF NOT EXISTS `mosaic_event_registrations` (
+              `id` VARCHAR(40) NOT NULL,
+              `event_id` VARCHAR(40) NOT NULL,
+              `participant_label` VARCHAR(140) NOT NULL,
+              `status` VARCHAR(24) NOT NULL DEFAULT 'registered',
+              `notes` VARCHAR(255) NOT NULL DEFAULT '',
+              `created_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+              PRIMARY KEY (`id`),
+              KEY `idx_er_event` (`event_id`)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
+        );
+
+        // Vertrauliche Gesprächsanfragen & Gesprächstermine (datensparsam modelliert)
+        $db->exec(
+            "CREATE TABLE IF NOT EXISTS `mosaic_support_requests` (
+              `id` VARCHAR(40) NOT NULL,
+              `requester_user` VARCHAR(64) DEFAULT NULL,
+              `is_anonymous` TINYINT(1) NOT NULL DEFAULT 0,
+              `assigned_to` VARCHAR(64) NOT NULL DEFAULT '',
+              `topic_category` VARCHAR(80) NOT NULL DEFAULT 'Allgemein',
+              `message` TEXT NOT NULL,
+              `status` VARCHAR(24) NOT NULL DEFAULT 'open',
+              `created_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+              `updated_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+              PRIMARY KEY (`id`),
+              KEY `idx_sr_status` (`status`, `assigned_to`)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
+        );
+
+        $db->exec(
+            "CREATE TABLE IF NOT EXISTS `mosaic_appointments` (
+              `id` VARCHAR(40) NOT NULL,
+              `request_id` VARCHAR(40) DEFAULT NULL,
+              `counselor_user` VARCHAR(64) NOT NULL,
+              `appt_date` DATE NOT NULL,
+              `start_time` VARCHAR(10) NOT NULL,
+              `end_time` VARCHAR(10) NOT NULL,
+              `status` VARCHAR(24) NOT NULL DEFAULT 'available',
+              `notes` VARCHAR(255) NOT NULL DEFAULT '',
+              PRIMARY KEY (`id`),
+              KEY `idx_appt_date_status` (`appt_date`, `status`)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
+        );
+
+        // Standard-Berechtigungen & Rollenzuordnungen vorbefüllen
+        $perms = [
+            ['dashboard.view', 'Übersicht und Kennzahlen einsehen'],
+            ['calendar.view', 'Kalender einsehen'],
+            ['calendar.create', 'Termine anlegen'],
+            ['calendar.edit', 'Termine bearbeiten'],
+            ['calendar.delete', 'Termine löschen'],
+            ['students.view', 'Schülerprofile einsehen'],
+            ['students.create', 'Schülerprofile anlegen'],
+            ['students.edit', 'Schülerprofile und Zuordnungen pflegen'],
+            ['classbook.view', 'Klassenbuch einsehen'],
+            ['classbook.create', 'Klassenbucheinträge erstellen'],
+            ['classbook.edit', 'Klassenbucheinträge bearbeiten'],
+            ['classbook.export', 'Klassenbuch exportieren'],
+            ['requests.view_assigned', 'Zugewiesene Gesprächsanfragen einsehen'],
+            ['requests.manage_assigned', 'Zugewiesene Gesprächsanfragen bearbeiten'],
+            ['team.manage', 'Team- und Nutzerkonten verwalten'],
+            ['system.manage', 'Systemeinstellungen, Migrationen und Backups verwalten'],
+            ['audit.view', 'Audit-Protokoll einsehen'],
+        ];
+        $pStmt = $db->prepare(
+            "INSERT IGNORE INTO `mosaic_permissions` (`perm_key`, `description`) VALUES (:k, :d)"
+        );
+        foreach ($perms as [$pk, $pd]) {
+            $pStmt->execute([':k' => $pk, ':d' => $pd]);
+        }
+
+        $rolePerms = [
+            'admin' => array_column($perms, 0),
+            'editor' => ['dashboard.view', 'calendar.view', 'calendar.create', 'calendar.edit', 'students.view', 'classbook.view'],
+            'teacher' => ['dashboard.view', 'calendar.view', 'students.view', 'classbook.view', 'classbook.create', 'requests.view_assigned', 'requests.manage_assigned'],
+            'student' => ['calendar.view', 'classbook.view'],
+            'parent' => ['calendar.view', 'classbook.view'],
+        ];
+        $rpStmt = $db->prepare(
+            "INSERT IGNORE INTO `mosaic_role_permissions` (`role`, `perm_key`) VALUES (:r, :k)"
+        );
+        foreach ($rolePerms as $rName => $rList) {
+            foreach ($rList as $pk) {
+                $rpStmt->execute([':r' => $rName, ':k' => $pk]);
+            }
+        }
+
+        mosaicSetSchemaVersion($db, 4);
+        $current = 4;
+    }
+}
+
+function mosaicHasPermission(PDO $db, string $username, string $permKey): bool
+{
+    $u = strtolower(trim($username));
+    if ($u === '' || $permKey === '') {
+        return false;
+    }
+
+    $uStmt = $db->prepare("SELECT `id`, `role`, `active` FROM `mosaic_users` WHERE LOWER(`username`) = :u LIMIT 1");
+    $uStmt->execute([':u' => $u]);
+    $userRow = $uStmt->fetch();
+    if (!$userRow || (int) ($userRow['active'] ?? 0) !== 1) {
+        return false;
+    }
+
+    $uid = (int) $userRow['id'];
+    $role = strtolower((string) ($userRow['role'] ?? ''));
+
+    // Individuelle Nutzer-Übersteuerung prüfen
+    $upStmt = $db->prepare("SELECT `allowed` FROM `mosaic_user_permissions` WHERE `user_id` = :uid AND `perm_key` = :pk LIMIT 1");
+    $upStmt->execute([':uid' => $uid, ':pk' => $permKey]);
+    $override = $upStmt->fetchColumn();
+    if ($override !== false) {
+        return (int) $override === 1;
+    }
+
+    if ($role === 'admin') {
+        return true;
+    }
+
+    $rpStmt = $db->prepare("SELECT 1 FROM `mosaic_role_permissions` WHERE `role` = :r AND `perm_key` = :pk LIMIT 1");
+    $rpStmt->execute([':r' => $role, ':pk' => $permKey]);
+    return (bool) $rpStmt->fetchColumn();
+}
+
+function mosaicWriteAuditLog(
+    PDO $db,
+    string $actorUser,
+    string $actionKey,
+    string $targetType = '',
+    string $targetId = '',
+    string $details = ''
+): void {
+    $stmt = $db->prepare(
+        "INSERT INTO `mosaic_audit_logs` (`actor_user`, `action_key`, `target_type`, `target_id`, `details`)
+         VALUES (:act, :key, :ttype, :tid, :det)"
+    );
+    $stmt->execute([
+        ':act' => strtolower(trim($actorUser)),
+        ':key' => $actionKey,
+        ':ttype' => $targetType,
+        ':tid' => $targetId,
+        ':det' => mb_substr($details, 0, 250),
+    ]);
 }
 
 function ensureMosaicSchema(): void
@@ -495,6 +780,7 @@ function ensureMosaicConfiguredOrRenderSetup(): bool
                             ':u' => $adminUser,
                             ':h' => password_hash($adminPass, PASSWORD_DEFAULT),
                         ]);
+                        mosaicWriteAuditLog($db, $adminUser, 'setup.init_admin', 'user', $adminUser, 'Initialer Admin-Account angelegt');
                     }
                 }
 

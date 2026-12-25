@@ -1,6 +1,10 @@
 <?php
 declare(strict_types=1);
 
+if (session_status() !== PHP_SESSION_ACTIVE) {
+    session_start();
+}
+
 require_once __DIR__ . '/db_config.php';
 if (!ensureMosaicConfiguredOrRenderSetup()) {
     exit;
@@ -121,6 +125,18 @@ $p2 = preg_match('/^#[0-9a-fA-F]{6}$/', (string) $settings['accent_secondary']) 
 $ctaHref = safeUrl((string) ($announcement['cta_url'] ?? ''));
 $brandIcon = resolveBrandIcon();
 $socialImage = resolveSocialImage();
+
+$a11y = $_SESSION['mosaic_a11y'] ?? [];
+$bodyClasses = [];
+if (!empty($a11y['large_text'])) {
+    $bodyClasses[] = 'a11y-large-text';
+}
+if (!empty($a11y['high_contrast'])) {
+    $bodyClasses[] = 'a11y-high-contrast';
+}
+if (!empty($a11y['reduced_motion'])) {
+    $bodyClasses[] = 'a11y-reduced-motion';
+}
 ?>
 <!doctype html>
 <html lang="de">
@@ -146,9 +162,25 @@ $socialImage = resolveSocialImage();
       --mosaic-wine: <?= h($p1) ?>;
       --mosaic-plum: <?= h($p2) ?>;
     }
+    body.a11y-large-text { font-size: 1.12rem; }
+    body.a11y-high-contrast .surface,
+    body.a11y-high-contrast .event-card,
+    body.a11y-high-contrast .info-card,
+    body.a11y-high-contrast .faq-item {
+      background: #ffffff;
+      color: #0b090d;
+      border: 2px solid #0b090d;
+    }
+    body.a11y-reduced-motion *,
+    body.a11y-reduced-motion *::before,
+    body.a11y-reduced-motion *::after {
+      animation: none !important;
+      transition: none !important;
+      scroll-behavior: auto !important;
+    }
   </style>
 </head>
-<body>
+<body class="<?= h(implode(' ', $bodyClasses)) ?>">
 <header class="site-header">
   <div class="container header-inner">
     <a class="brand-link" href="index.php">
@@ -168,6 +200,7 @@ $socialImage = resolveSocialImage();
         <?php foreach ($blocks as $b): ?>
           <li><a href="#block-<?= h((string) $b['id']) ?>"><?= h((string) $b['title']) ?></a></li>
         <?php endforeach; ?>
+        <li><a href="mosaic_hub.php">Hilfe &amp; Hub</a></li>
         <li><a href="student_parent.php">Schüler &amp; Eltern</a></li>
         <li><a href="teachers.php">Lehrer-Portal</a></li>
         <li><a href="display.php">Monitor-Board</a></li>
@@ -182,7 +215,7 @@ $socialImage = resolveSocialImage();
       $lvl = in_array($announcement['level'] ?? '', ['info', 'warning', 'urgent'], true) ? (string) $announcement['level'] : 'info';
   ?>
     <aside class="announcement announcement--<?= h($lvl) ?>" aria-label="Sonderankündigung">
-      <div>
+      <div style="min-width:0;">
         <?php if ((string) $announcement['title'] !== ''): ?>
           <strong><?= h((string) $announcement['title']) ?></strong>
         <?php endif; ?>
@@ -203,10 +236,8 @@ $socialImage = resolveSocialImage();
       <p><?= h((string) $settings['hero_lead']) ?></p>
       <div style="display:flex; gap:10px; flex-wrap:wrap;">
         <a class="btn btn-light" href="#kalender">Termine ansehen</a>
+        <a class="btn btn-outline-light" href="mosaic_hub.php">Hilfe &amp; Gesprächsanfrage</a>
         <a class="btn btn-outline-light" href="student_parent.php">Schüler- &amp; Elternbereich</a>
-        <?php if (!empty($blocks)): ?>
-          <a class="btn btn-outline-light" href="#block-<?= h((string) $blocks[0]['id']) ?>">Mehr erfahren</a>
-        <?php endif; ?>
       </div>
     </div>
   </section>
@@ -219,7 +250,7 @@ $socialImage = resolveSocialImage();
 
     <div class="calendar-layout">
       <div class="surface">
-        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
           <strong><?= h(date('F Y', $firstTs)) ?></strong>
           <div style="display:flex; gap:6px;">
             <a class="btn btn-outline-light" style="color:var(--mosaic-ink); border-color:var(--mosaic-line); padding:5px 10px;" href="?ym=<?= h($prevYm) ?>#kalender">←</a>
@@ -246,7 +277,7 @@ $socialImage = resolveSocialImage();
         </div>
       </div>
 
-      <div>
+      <div style="min-width:0;">
         <?php if (empty($events)): ?>
           <div class="surface">
             <p style="margin:0; color:var(--mosaic-muted);">Aktuell sind keine Termine eingetragen.</p>
@@ -332,6 +363,8 @@ $socialImage = resolveSocialImage();
   <div class="container footer-inner">
     <span><?= h((string) $settings['legal_note']) ?></span>
     <div style="display:flex; gap:14px; flex-wrap:wrap;">
+      <a href="mosaic_hub.php">Hilfe &amp; Hub</a>
+      <a href="portal_insights.php">Barrierefreiheit &amp; Kennzahlen</a>
       <a href="student_parent.php">Schüler &amp; Eltern</a>
       <a href="teachers.php">Lehrer-Portal</a>
       <a href="display.php">Monitor-Board</a>
