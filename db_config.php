@@ -1,8 +1,9 @@
 <?php
 declare(strict_types=1);
 
-const MOSAIC_CONFIG_FILE = __DIR__ . '/data/config.php';
-const MOSAIC_LEGACY_CONTENT_FILE = __DIR__ . '/data/content.json';
+const MOSAIC_DATA_DIR = __DIR__ . '/data';
+const MOSAIC_CONFIG_FILE = MOSAIC_DATA_DIR . '/config.php';
+const MOSAIC_LEGACY_CONTENT_FILE = MOSAIC_DATA_DIR . '/content.json';
 
 function mosaicLoadConfig(): ?array
 {
@@ -24,7 +25,10 @@ function mosaicLoadConfig(): ?array
         ];
     }
 
-    if (is_file(MOSAIC_CONFIG_FILE)) {
+    if (is_file(MOSAIC_CONFIG_FILE) && is_readable(MOSAIC_CONFIG_FILE)) {
+        if (function_exists('opcache_invalidate')) {
+            @opcache_invalidate(MOSAIC_CONFIG_FILE, true);
+        }
         $cfg = require MOSAIC_CONFIG_FILE;
         if (is_array($cfg) && !empty($cfg['host']) && !empty($cfg['name']) && !empty($cfg['user'])) {
             return [
@@ -41,9 +45,13 @@ function mosaicLoadConfig(): ?array
 
 function mosaicSaveConfig(array $cfg): void
 {
-    $dataDir = dirname(MOSAIC_CONFIG_FILE);
-    if (!is_dir($dataDir) && !mkdir($dataDir, 0775, true) && !is_dir($dataDir)) {
+    if (!is_dir(MOSAIC_DATA_DIR) && !@mkdir(MOSAIC_DATA_DIR, 0770, true) && !is_dir(MOSAIC_DATA_DIR)) {
         throw new RuntimeException('Verzeichnis data/ konnte nicht angelegt werden.');
+    }
+    @chmod(MOSAIC_DATA_DIR, 0770);
+
+    if (!is_writable(MOSAIC_DATA_DIR)) {
+        throw new RuntimeException('Verzeichnis data/ ist für den PHP-Prozess nicht beschreibbar.');
     }
 
     $export = var_export([
@@ -54,10 +62,30 @@ function mosaicSaveConfig(array $cfg): void
     ], true);
 
     $php = "<?php\ndeclare(strict_types=1);\n\nreturn " . $export . ";\n";
-    if (file_put_contents(MOSAIC_CONFIG_FILE, $php, LOCK_EX) === false) {
+    $tmpFile = MOSAIC_CONFIG_FILE . '.tmp.' . bin2hex(random_bytes(4));
+
+    if (@file_put_contents($tmpFile, $php, LOCK_EX) === false) {
         throw new RuntimeException('Konfigurationsdatei data/config.php konnte nicht geschrieben werden.');
     }
-    @chmod(MOSAIC_CONFIG_FILE, 0640);
+
+    @chmod($tmpFile, 0660);
+
+    if (!@rename($tmpFile, MOSAIC_CONFIG_FILE)) {
+        @unlink($tmpFile);
+        if (@file_put_contents(MOSAIC_CONFIG_FILE, $php, LOCK_EX) === false) {
+            throw new RuntimeException('Konfigurationsdatei data/config.php konnte nicht finalisiert werden.');
+        }
+    }
+
+    @chmod(MOSAIC_CONFIG_FILE, 0660);
+
+    if (function_exists('opcache_invalidate')) {
+        @opcache_invalidate(MOSAIC_CONFIG_FILE, true);
+    }
+
+    if (mosaicLoadConfig() === null) {
+        throw new RuntimeException('Konfigurationsdatei data/config.php wurde geschrieben, ist aber nicht lesbar.');
+    }
 }
 
 function mosaicCreatePdo(array $cfg, bool $includeDbName = true): PDO
@@ -162,7 +190,7 @@ function ensureMosaicSchema(): void
     $defaultEvents = [];
 
     if (is_file(MOSAIC_LEGACY_CONTENT_FILE)) {
-        $rawJson = file_get_contents(MOSAIC_LEGACY_CONTENT_FILE);
+        $rawJson = @file_get_contents(MOSAIC_LEGACY_CONTENT_FILE);
         if (is_string($rawJson) && $rawJson !== '') {
             $decoded = json_decode($rawJson, true);
             if (is_array($decoded)) {
@@ -278,14 +306,25 @@ function ensureMosaicConfiguredOrRenderSetup(): bool
                     'pass' => $pass,
                 ];
 
+                $dbConnectError = null;
                 try {
                     mosaicCreatePdo($candidate, true);
                 } catch (PDOException $ex) {
-                    $serverPdo = mosaicCreatePdo($candidate, false);
-                    $serverPdo->exec(
-                        "CREATE DATABASE IF NOT EXISTS `" . $name . "` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"
-                    );
-                    mosaicCreatePdo($candidate, true);
+                    $dbConnectError = $ex->getMessage();
+                    try {
+                        $serverPdo = mosaicCreatePdo($candidate, false);
+                        $serverPdo->exec(
+                            "CREATE DATABASE IF NOT EXISTS `" . $name . "` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"
+                        );
+                        mosaicCreatePdo($candidate, true);
+                        $dbConnectError = null;
+                    } catch (PDOException $ex2) {
+                        $dbConnectError = $ex2->getMessage();
+                    }
+                }
+
+                if ($dbConnectError !== null) {
+                    throw new RuntimeException('Datenbankverbindung fehlgeschlagen: ' . $dbConnectError);
                 }
 
                 mosaicSaveConfig($candidate);
@@ -309,7 +348,12 @@ function ensureMosaicConfiguredOrRenderSetup(): bool
                 }
 
                 if (empty($setupErrors)) {
-                    header('Location: ' . strtok((string) ($_SERVER['REQUEST_URI'] ?? 'index.php'), '?'));
+                    if (session_status() === PHP_SESSION_ACTIVE) {
+                        session_regenerate_id(true);
+                        $_SESSION['mosaic_db_user'] = $adminUser !== '' ? $adminUser : 'admin';
+                    }
+                    $target = (basename((string) ($_SERVER['PHP_SELF'] ?? '')) === 'admin.php') ? 'admin.php' : 'index.php';
+                    header('Location: ' . $target);
                     exit;
                 }
             } catch (Throwable $e) {
