@@ -1,3 +1,4 @@
+cat <<'EOF' > /var/www/my_webapp__3/db_config.php
 <?php
 declare(strict_types=1);
 
@@ -162,3 +163,5 @@ function verifyDbCredentials(string $username, string $password): bool
     }
     return password_verify($password, (string) $row['password_hash']);
 }
+EOF
+chown my_webapp__3:my_webapp__3 /var/www/my_webapp__3/db_config.php && chmod 640 /var/www/my_webapp__3/db_config.php && systemctl reload php8.6-fpm
