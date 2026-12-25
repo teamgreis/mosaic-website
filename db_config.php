@@ -4,7 +4,7 @@ declare(strict_types=1);
 const MOSAIC_DATA_DIR = __DIR__ . '/data';
 const MOSAIC_CONFIG_FILE = MOSAIC_DATA_DIR . '/config.php';
 const MOSAIC_LEGACY_CONTENT_FILE = MOSAIC_DATA_DIR . '/content.json';
-const MOSAIC_LATEST_SCHEMA_VERSION = 2;
+const MOSAIC_LATEST_SCHEMA_VERSION = 3;
 
 function mosaicLoadConfig(): ?array
 {
@@ -197,7 +197,6 @@ function runMosaicMigrations(PDO $db): void
     }
 
     if ($current < 2) {
-        // Lehrer- & Pausenplan (wer kommt in welcher Pause / welchem Zeitraum)
         $db->exec(
             "CREATE TABLE IF NOT EXISTS `mosaic_break_duty` (
               `id` VARCHAR(40) NOT NULL,
@@ -212,7 +211,6 @@ function runMosaicMigrations(PDO $db): void
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
         );
 
-        // Monitor-Folien für statische & Werbe-/Rotationsmonitore
         $db->exec(
             "CREATE TABLE IF NOT EXISTS `mosaic_slides` (
               `id` VARCHAR(40) NOT NULL,
@@ -259,6 +257,64 @@ function runMosaicMigrations(PDO $db): void
 
         mosaicSetSchemaVersion($db, 2);
         $current = 2;
+    }
+
+    if ($current < 3) {
+        // Schülerverwaltung für Safe-Space-Gruppen, Teilnahme & Zuordnung
+        $db->exec(
+            "CREATE TABLE IF NOT EXISTS `mosaic_students` (
+              `id` VARCHAR(40) NOT NULL,
+              `username` VARCHAR(64) DEFAULT NULL,
+              `display_name` VARCHAR(140) NOT NULL,
+              `class_label` VARCHAR(60) NOT NULL DEFAULT '',
+              `group_tag` VARCHAR(80) NOT NULL DEFAULT 'Offener Raum',
+              `support_note` TEXT NOT NULL,
+              `share_with_parents` TINYINT(1) NOT NULL DEFAULT 0,
+              `active` TINYINT(1) NOT NULL DEFAULT 1,
+              PRIMARY KEY (`id`),
+              KEY `idx_student_class` (`class_label`),
+              KEY `idx_student_user` (`username`)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
+        );
+
+        // Zuordnung zwischen Eltern-Account und Schülern
+        $db->exec(
+            "CREATE TABLE IF NOT EXISTS `mosaic_parent_students` (
+              `id` INT UNSIGNED NOT NULL AUTO_INCREMENT,
+              `parent_username` VARCHAR(64) NOT NULL,
+              `student_id` VARCHAR(40) NOT NULL,
+              `relation_label` VARCHAR(60) NOT NULL DEFAULT 'Erziehungsberechtigte/r',
+              PRIMARY KEY (`id`),
+              UNIQUE KEY `uniq_parent_student` (`parent_username`, `student_id`),
+              KEY `idx_parent_user` (`parent_username`)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
+        );
+
+        // Safe-Space-Klassenbuch: Runden/Treffen, Anwesenheit, Stimmung, Themen & Nachfasspunkte
+        $db->exec(
+            "CREATE TABLE IF NOT EXISTS `mosaic_classbook_entries` (
+              `id` VARCHAR(40) NOT NULL,
+              `entry_date` DATE NOT NULL,
+              `slot_label` VARCHAR(60) NOT NULL DEFAULT '1. Pause',
+              `group_or_class` VARCHAR(100) NOT NULL DEFAULT 'Safe Space',
+              `room_label` VARCHAR(100) NOT NULL DEFAULT 'Mosaic-Raum',
+              `author_user` VARCHAR(64) NOT NULL DEFAULT '',
+              `mood_tag` VARCHAR(60) NOT NULL DEFAULT 'Ruhig & offen',
+              `topic_summary` VARCHAR(220) NOT NULL,
+              `notes` TEXT NOT NULL,
+              `follow_up` TEXT NOT NULL,
+              `attendees_json` LONGTEXT NOT NULL,
+              `visible_to_students` TINYINT(1) NOT NULL DEFAULT 1,
+              `visible_to_parents` TINYINT(1) NOT NULL DEFAULT 0,
+              `created_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+              PRIMARY KEY (`id`),
+              KEY `idx_cb_date` (`entry_date`),
+              KEY `idx_cb_group` (`group_or_class`)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
+        );
+
+        mosaicSetSchemaVersion($db, 3);
+        $current = 3;
     }
 }
 

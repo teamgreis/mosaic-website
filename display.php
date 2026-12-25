@@ -11,7 +11,7 @@ function dh(string $v): string
     return htmlspecialchars($v, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
 }
 
-$mode = ($_GET['mode'] ?? 'ads') === 'static' ? 'static' : 'ads';
+$layout = ($_GET['layout'] ?? 'split') === 'grid' ? 'grid' : 'split';
 $audience = in_array($_GET['audience'] ?? 'public', ['public', 'teachers', 'all'], true)
     ? (string) $_GET['audience']
     : 'public';
@@ -112,9 +112,32 @@ $p2 = preg_match('/^#[0-9a-fA-F]{6}$/', (string) $settings['accent_secondary']) 
       padding: 16px 32px;
       background: linear-gradient(135deg, var(--mosaic-wine), var(--mosaic-plum));
       gap: 20px;
+      flex-wrap: wrap;
+    }
+    .kiosk-controls {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .kiosk-btn {
+      background: rgba(255, 255, 255, 0.14);
+      color: #fff;
+      border: 1px solid rgba(255, 255, 255, 0.35);
+      border-radius: 10px;
+      padding: 7px 12px;
+      font-size: 0.85rem;
+      font-weight: 700;
+      text-decoration: none;
+      cursor: pointer;
+    }
+    .kiosk-btn.is-active {
+      background: #fff;
+      color: var(--mosaic-plum);
+      border-color: #fff;
     }
     .kiosk-clock {
-      font-size: clamp(1.4rem, 2.5vw, 2.2rem);
+      font-size: clamp(1.35rem, 2.2vw, 2rem);
       font-weight: 800;
       letter-spacing: 0.04em;
       white-space: nowrap;
@@ -127,17 +150,28 @@ $p2 = preg_match('/^#[0-9a-fA-F]{6}$/', (string) $settings['accent_secondary']) 
       padding: 28px 32px;
       align-items: start;
     }
-    .kiosk-main.is-static {
-      grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+    .kiosk-main.is-grid {
+      grid-template-columns: minmax(0, 1.7fr) minmax(300px, 1fr);
     }
-    .slide-stage {
+    .slide-stage, .side-board {
       background: rgba(255, 255, 255, 0.05);
       border: 1px solid rgba(255, 255, 255, 0.14);
       border-radius: 22px;
-      padding: 28px;
+      padding: 26px 28px;
     }
     .slide-panel { display: none; }
     .slide-panel.is-active { display: block; }
+    .static-cards {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+      gap: 16px;
+    }
+    .static-card {
+      background: rgba(255, 255, 255, 0.04);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      border-radius: 16px;
+      padding: 18px;
+    }
     .slide-img {
       display: block;
       width: 100%;
@@ -145,14 +179,18 @@ $p2 = preg_match('/^#[0-9a-fA-F]{6}$/', (string) $settings['accent_secondary']) 
       object-fit: contain;
       background: #0d050e;
       border-radius: 14px;
-      margin-bottom: 20px;
+      margin-bottom: 18px;
       padding: 8px;
     }
-    .side-board {
-      background: rgba(255, 255, 255, 0.05);
-      border: 1px solid rgba(255, 255, 255, 0.14);
-      border-radius: 22px;
-      padding: 24px 26px;
+    .static-img {
+      display: block;
+      width: 100%;
+      max-height: 120px;
+      object-fit: contain;
+      background: #0d050e;
+      border-radius: 10px;
+      margin-bottom: 12px;
+      padding: 6px;
     }
     .board-item {
       padding: 14px 0;
@@ -186,14 +224,22 @@ $p2 = preg_match('/^#[0-9a-fA-F]{6}$/', (string) $settings['accent_secondary']) 
     <div>
       <strong style="font-size:1.2rem;"><?= dh((string) $settings['site_title']) ?></strong>
       <div style="font-size:0.88rem; opacity:0.88;">
-        <?= dh((string) $settings['school_line']) ?> · Modus: <?= dh(strtoupper($mode)) ?>
+        <?= dh((string) $settings['school_line']) ?> · Kombiniertes Monitor-Board
       </div>
     </div>
-    <div class="kiosk-clock" id="kiosk-clock"><?= dh(date('H:i')) ?></div>
+
+    <div class="kiosk-controls">
+      <a class="kiosk-btn <?= $layout === 'split' ? 'is-active' : '' ?>" href="?layout=split&amp;audience=<?= dh($audience) ?>">Rotation</a>
+      <a class="kiosk-btn <?= $layout === 'grid' ? 'is-active' : '' ?>" href="?layout=grid&amp;audience=<?= dh($audience) ?>">Alle Folien</a>
+      <?php if ($layout === 'split' && count($slides) > 1): ?>
+        <button class="kiosk-btn" type="button" id="toggle-rotation">Pause</button>
+      <?php endif; ?>
+      <div class="kiosk-clock" id="kiosk-clock"><?= dh(date('H:i')) ?></div>
+    </div>
   </header>
 
-  <main class="kiosk-main <?= $mode === 'static' ? 'is-static' : '' ?>">
-    <?php if ($mode === 'ads'): ?>
+  <main class="kiosk-main <?= $layout === 'grid' ? 'is-grid' : '' ?>">
+    <?php if ($layout === 'split'): ?>
       <section class="slide-stage" aria-live="polite">
         <?php foreach ($slides as $idx => $sl):
             $dur = max(4, min(120, (int) ($sl['duration_sec'] ?? 12)));
@@ -215,13 +261,24 @@ $p2 = preg_match('/^#[0-9a-fA-F]{6}$/', (string) $settings['accent_secondary']) 
         <?php endforeach; ?>
       </section>
     <?php else: ?>
-      <?php foreach ($slides as $sl): ?>
-        <section class="slide-stage">
-          <span class="tag"><?= dh((string) ($sl['badge'] ?? 'Info')) ?></span>
-          <h2 style="margin:12px 0 8px; color:#fff; font-size:1.35rem;"><?= dh((string) ($sl['title'] ?? '')) ?></h2>
-          <p style="margin:0; color:rgba(255,255,255,0.88); line-height:1.55;"><?= nl2br(dh((string) ($sl['body'] ?? ''))) ?></p>
-        </section>
-      <?php endforeach; ?>
+      <section class="slide-stage">
+        <h1 style="margin:0 0 16px; font-size:1.35rem; color:#fff;">Aktuelle Info-Folien</h1>
+        <div class="static-cards">
+          <?php foreach ($slides as $sl):
+              $img = trim((string) ($sl['image_url'] ?? ''));
+              $safeImg = ($img !== '' && !str_contains($img, '..') && is_file(__DIR__ . '/' . $img)) ? $img : '';
+          ?>
+            <article class="static-card">
+              <?php if ($safeImg !== ''): ?>
+                <img class="static-img" src="<?= dh($safeImg) ?>" alt="">
+              <?php endif; ?>
+              <span class="tag"><?= dh((string) ($sl['badge'] ?? 'Info')) ?></span>
+              <h2 style="margin:10px 0 6px; color:#fff; font-size:1.15rem;"><?= dh((string) ($sl['title'] ?? '')) ?></h2>
+              <p style="margin:0; color:rgba(255,255,255,0.88); font-size:0.95rem;"><?= nl2br(dh((string) ($sl['body'] ?? ''))) ?></p>
+            </article>
+          <?php endforeach; ?>
+        </div>
+      </section>
     <?php endif; ?>
 
     <aside class="side-board">
@@ -265,17 +322,38 @@ $p2 = preg_match('/^#[0-9a-fA-F]{6}$/', (string) $settings['accent_secondary']) 
       setInterval(tickClock, 15000);
 
       const panels = Array.from(document.querySelectorAll('.slide-panel'));
+      const toggleBtn = document.getElementById('toggle-rotation');
       if (panels.length > 1) {
         let idx = 0;
+        let paused = false;
+        let timerId = null;
+
         function scheduleNext() {
+          if (timerId) {
+            clearTimeout(timerId);
+          }
+          if (paused) {
+            return;
+          }
           const durSec = parseInt(panels[idx].dataset.duration || '12', 10);
-          setTimeout(() => {
+          timerId = setTimeout(() => {
             panels[idx].classList.remove('is-active');
             idx = (idx + 1) % panels.length;
             panels[idx].classList.add('is-active');
             scheduleNext();
           }, durSec * 1000);
         }
+
+        if (toggleBtn) {
+          toggleBtn.addEventListener('click', () => {
+            paused = !paused;
+            toggleBtn.textContent = paused ? 'Weiter' : 'Pause';
+            if (!paused) {
+              scheduleNext();
+            }
+          });
+        }
+
         scheduleNext();
       }
     })();

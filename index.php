@@ -168,8 +168,9 @@ $socialImage = resolveSocialImage();
         <?php foreach ($blocks as $b): ?>
           <li><a href="#block-<?= h((string) $b['id']) ?>"><?= h((string) $b['title']) ?></a></li>
         <?php endforeach; ?>
+        <li><a href="student_parent.php">Schüler &amp; Eltern</a></li>
         <li><a href="teachers.php">Lehrer-Portal</a></li>
-        <li><a href="display.php?mode=ads">Monitore</a></li>
+        <li><a href="display.php">Monitor-Board</a></li>
         <li><a class="nav-pill" href="admin.php">Team-Studio</a></li>
       </ul>
     </nav>
@@ -202,6 +203,7 @@ $socialImage = resolveSocialImage();
       <p><?= h((string) $settings['hero_lead']) ?></p>
       <div style="display:flex; gap:10px; flex-wrap:wrap;">
         <a class="btn btn-light" href="#kalender">Termine ansehen</a>
+        <a class="btn btn-outline-light" href="student_parent.php">Schüler- &amp; Elternbereich</a>
         <?php if (!empty($blocks)): ?>
           <a class="btn btn-outline-light" href="#block-<?= h((string) $blocks[0]['id']) ?>">Mehr erfahren</a>
         <?php endif; ?>
@@ -330,9 +332,9 @@ $socialImage = resolveSocialImage();
   <div class="container footer-inner">
     <span><?= h((string) $settings['legal_note']) ?></span>
     <div style="display:flex; gap:14px; flex-wrap:wrap;">
+      <a href="student_parent.php">Schüler &amp; Eltern</a>
       <a href="teachers.php">Lehrer-Portal</a>
-      <a href="display.php?mode=ads">Werbe-Monitor</a>
-      <a href="display.php?mode=static">Statik-Monitor</a>
+      <a href="display.php">Monitor-Board</a>
       <a href="admin.php">Team-Login</a>
     </div>
   </div>
