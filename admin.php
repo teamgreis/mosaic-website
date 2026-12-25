@@ -10,8 +10,10 @@ session_set_cookie_params([
 ]);
 session_start();
 
-require_once '/var/www/my_webapp__3/db_config.php';
-ensureMosaicSchema();
+require_once __DIR__ . '/db_config.php';
+if (!ensureMosaicConfiguredOrRenderSetup()) {
+    exit;
+}
 
 function h(string $v): string
 {
@@ -102,7 +104,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'login
 
 $currentUser = $_SESSION['mosaic_db_user'] ?? null;
 $activeTab = $_GET['tab'] ?? 'calendar';
-$validTabs = ['overview', 'calendar', 'announcement', 'builder', 'settings'];
+$validTabs = ['overview', 'calendar', 'announcement', 'builder', 'settings', 'team'];
 if (!in_array($activeTab, $validTabs, true)) {
     $activeTab = 'calendar';
 }
@@ -247,6 +249,39 @@ if ($currentUser !== null && $_SERVER['REQUEST_METHOD'] === 'POST') {
                 $curSettings['legal_note'] = trim((string) ($_POST['legal_note'] ?? ''));
                 setMeta('settings', $curSettings);
                 $notices[] = 'Einstellungen gespeichert.';
+            } elseif ($action === 'add_user') {
+                $newUser = strtolower(trim((string) ($_POST['new_username'] ?? '')));
+                $newPass = (string) ($_POST['new_password'] ?? '');
+                $newRole = in_array($_POST['new_role'] ?? '', ['admin', 'editor'], true) ? (string) $_POST['new_role'] : 'editor';
+                if ($newUser === '' || strlen($newPass) < 8) {
+                    $errors[] = 'Benutzername angeben und Passwort mit mindestens 8 Zeichen wählen.';
+                } else {
+                    $ins = $db->prepare(
+                        "INSERT INTO `mosaic_users` (`username`, `password_hash`, `role`, `active`)
+                         VALUES (:u, :h, :r, 1)"
+                    );
+                    $ins->execute([
+                        ':u' => $newUser,
+                        ':h' => password_hash($newPass, PASSWORD_DEFAULT),
+                        ':r' => $newRole,
+                    ]);
+                    $notices[] = 'Team-Account angelegt.';
+                }
+            } elseif ($action === 'toggle_user') {
+                $uid = (int) ($_POST['user_id'] ?? 0);
+                $uStmt = $db->prepare("SELECT `id`, `username`, `active` FROM `mosaic_users` WHERE `id` = :id LIMIT 1");
+                $uStmt->execute([':id' => $uid]);
+                $uRow = $uStmt->fetch();
+                if ($uRow) {
+                    if ((string) $uRow['username'] === (string) $currentUser && (int) $uRow['active'] === 1) {
+                        $errors[] = 'Du kannst deinen aktuell eingeloggten Account nicht deaktivieren.';
+                    } else {
+                        $nextActive = ((int) $uRow['active'] === 1) ? 0 : 1;
+                        $upd = $db->prepare("UPDATE `mosaic_users` SET `active` = :a WHERE `id` = :id");
+                        $upd->execute([':a' => $nextActive, ':id' => $uid]);
+                        $notices[] = 'Account-Status aktualisiert.';
+                    }
+                }
             }
         } catch (Throwable $ex) {
             $errors[] = 'Datenbankfehler beim Speichern: ' . $ex->getMessage();
@@ -276,6 +311,7 @@ $announcement = getMeta('announcement', [
 
 $events = $db->query("SELECT * FROM `mosaic_events` ORDER BY `event_date` ASC, `start_time` ASC")->fetchAll();
 $blocks = $db->query("SELECT * FROM `mosaic_blocks` ORDER BY `sort_order` ASC, `id` ASC")->fetchAll();
+$users = $db->query("SELECT `id`, `username`, `role`, `active`, `created_at` FROM `mosaic_users` ORDER BY `id` ASC")->fetchAll();
 $userCount = (int) $db->query("SELECT COUNT(*) FROM `mosaic_users` WHERE `active` = 1")->fetchColumn();
 
 $ym = (string) ($_GET['ym'] ?? date('Y-m'));
@@ -373,6 +409,7 @@ if (!empty($_GET['edit_event'])) {
     .cal-chip { display: block; background: var(--mosaic-wine); color: #fff; border-radius: 6px; padding: 2px 6px; margin-top: 3px; font-size: 0.72rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .btn-sm { padding: 6px 11px; font-size: 0.84rem; border-radius: 9px; }
     .btn-danger { background: #fff1f2; color: #9f1239; border-color: #fecdd3; }
+    .user-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; padding: 12px 14px; border: 1px solid var(--mosaic-line); border-radius: 12px; background: #fff; margin-bottom: 10px; }
   </style>
 </head>
 <body>
@@ -427,6 +464,7 @@ if (!empty($_GET['edit_event'])) {
           'announcement' => 'Ankündigung',
           'builder' => 'Baukasten',
           'settings' => 'Design & Texte',
+          'team' => 'Team-Accounts',
       ];
       foreach ($tabs as $k => $lbl):
       ?>
@@ -780,6 +818,59 @@ if (!empty($_GET['edit_event'])) {
           </div>
           <button class="btn" style="background:var(--mosaic-wine); color:#fff;" type="submit">Einstellungen speichern</button>
         </form>
+      </div>
+
+    <?php elseif ($activeTab === 'team'): ?>
+      <div class="grid-2">
+        <div class="surface">
+          <h2 style="margin:0 0 12px; font-size:1.2rem; color:var(--mosaic-plum);">Neuen Team-Account anlegen</h2>
+          <form method="post">
+            <input type="hidden" name="csrf_token" value="<?= h(csrfToken()) ?>">
+            <input type="hidden" name="tab" value="team">
+            <input type="hidden" name="action" value="add_user">
+
+            <div class="field">
+              <label for="new_username">Benutzername *</label>
+              <input id="new_username" name="new_username" type="text" required>
+            </div>
+            <div class="field">
+              <label for="new_password">Passwort (mind. 8 Zeichen) *</label>
+              <input id="new_password" name="new_password" type="password" required minlength="8" autocomplete="new-password">
+            </div>
+            <div class="field">
+              <label for="new_role">Rolle</label>
+              <select id="new_role" name="new_role">
+                <option value="editor">Editor</option>
+                <option value="admin">Admin</option>
+              </select>
+            </div>
+            <button class="btn" style="background:var(--mosaic-wine); color:#fff;" type="submit">Account anlegen</button>
+          </form>
+        </div>
+
+        <div class="surface">
+          <h2 style="margin:0 0 12px; font-size:1.2rem; color:var(--mosaic-plum);">Vorhandene Accounts</h2>
+          <?php foreach ($users as $u): ?>
+            <div class="user-row">
+              <div>
+                <strong><?= h((string) $u['username']) ?></strong>
+                <span class="tag" style="margin-left:6px;"><?= h((string) $u['role']) ?></span>
+                <div style="font-size:0.82rem; color:var(--mosaic-muted);">
+                  Status: <?= (int) $u['active'] === 1 ? 'Aktiv' : 'Deaktiviert' ?>
+                </div>
+              </div>
+              <form method="post">
+                <input type="hidden" name="csrf_token" value="<?= h(csrfToken()) ?>">
+                <input type="hidden" name="tab" value="team">
+                <input type="hidden" name="action" value="toggle_user">
+                <input type="hidden" name="user_id" value="<?= (int) $u['id'] ?>">
+                <button class="btn btn-sm" style="border:1px solid var(--mosaic-line);" type="submit">
+                  <?= (int) $u['active'] === 1 ? 'Deaktivieren' : 'Aktivieren' ?>
+                </button>
+              </form>
+            </div>
+          <?php endforeach; ?>
+        </div>
       </div>
     <?php endif; ?>
   <?php endif; ?>

@@ -79,10 +79,15 @@ a:hover {
   font-weight: 700;
 }
 
-.brand-mark {
+.brand-mark,
+.brand-img {
   width: 40px;
   height: 40px;
   border-radius: 12px;
+  object-fit: cover;
+}
+
+.brand-mark {
   background: linear-gradient(135deg, var(--mosaic-wine), var(--mosaic-plum));
   color: #fff;
   display: grid;

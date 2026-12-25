@@ -1,8 +1,10 @@
 <?php
 declare(strict_types=1);
 
-require_once '/var/www/my_webapp__3/db_config.php';
-ensureMosaicSchema();
+require_once __DIR__ . '/db_config.php';
+if (!ensureMosaicConfiguredOrRenderSetup()) {
+    exit;
+}
 
 function h(string $v): string
 {
@@ -21,6 +23,38 @@ function safeUrl(string $url): ?string
     $parts = parse_url($u);
     $scheme = strtolower((string) ($parts['scheme'] ?? ''));
     return in_array($scheme, ['http', 'https'], true) ? $u : null;
+}
+
+function resolveBrandIcon(): ?string
+{
+    $candidates = [
+        'assets/mosaic-icon.png',
+        'assets/mosaic-badge.png',
+        'assets/mosaic-banner.png',
+        'assets/mosaic-og.png',
+    ];
+    foreach ($candidates as $rel) {
+        if (is_file(__DIR__ . '/' . $rel)) {
+            return $rel;
+        }
+    }
+    return null;
+}
+
+function resolveSocialImage(): ?string
+{
+    $candidates = [
+        'assets/mosaic-og.png',
+        'assets/mosaic-banner.png',
+        'assets/mosaic-badge.png',
+        'assets/mosaic-icon.png',
+    ];
+    foreach ($candidates as $rel) {
+        if (is_file(__DIR__ . '/' . $rel)) {
+            return $rel;
+        }
+    }
+    return null;
 }
 
 $db = mosaicDb();
@@ -65,7 +99,6 @@ $events = $db->query(
      ORDER BY `event_date` ASC, `start_time` ASC"
 )->fetchAll();
 
-// Kalender-Monatsansicht für Besucher
 $ym = (string) ($_GET['ym'] ?? date('Y-m'));
 if (!preg_match('/^\d{4}-\d{2}$/', $ym)) {
     $ym = date('Y-m');
@@ -86,6 +119,8 @@ foreach ($events as $ev) {
 $p1 = preg_match('/^#[0-9a-fA-F]{6}$/', (string) $settings['accent_primary']) ? (string) $settings['accent_primary'] : '#6e1d36';
 $p2 = preg_match('/^#[0-9a-fA-F]{6}$/', (string) $settings['accent_secondary']) ? (string) $settings['accent_secondary'] : '#36163b';
 $ctaHref = safeUrl((string) ($announcement['cta_url'] ?? ''));
+$brandIcon = resolveBrandIcon();
+$socialImage = resolveSocialImage();
 ?>
 <!doctype html>
 <html lang="de">
@@ -93,7 +128,19 @@ $ctaHref = safeUrl((string) ($announcement['cta_url'] ?? ''));
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title><?= h((string) $settings['site_title']) ?></title>
+  <meta name="description" content="<?= h((string) $settings['hero_lead']) ?>">
+  <meta property="og:title" content="<?= h((string) $settings['site_title']) ?>">
+  <meta property="og:description" content="<?= h((string) $settings['hero_lead']) ?>">
+  <?php if ($socialImage !== null): ?>
+    <meta property="og:image" content="<?= h($socialImage) ?>">
+    <meta name="twitter:card" content="summary_large_image">
+    <meta name="twitter:image" content="<?= h($socialImage) ?>">
+  <?php endif; ?>
   <link rel="stylesheet" href="assets/style.css">
+  <?php if ($brandIcon !== null): ?>
+    <link rel="icon" href="<?= h($brandIcon) ?>">
+    <link rel="apple-touch-icon" href="<?= h($brandIcon) ?>">
+  <?php endif; ?>
   <style>
     :root {
       --mosaic-wine: <?= h($p1) ?>;
@@ -105,7 +152,11 @@ $ctaHref = safeUrl((string) ($announcement['cta_url'] ?? ''));
 <header class="site-header">
   <div class="container header-inner">
     <a class="brand-link" href="index.php">
-      <span class="brand-mark" aria-hidden="true">M</span>
+      <?php if ($brandIcon !== null): ?>
+        <img class="brand-img" src="<?= h($brandIcon) ?>" alt="" width="40" height="40">
+      <?php else: ?>
+        <span class="brand-mark" aria-hidden="true">M</span>
+      <?php endif; ?>
       <span>
         <?= h((string) $settings['site_title']) ?>
         <span class="brand-sub"><?= h((string) $settings['school_line']) ?></span>

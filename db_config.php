@@ -1,11 +1,78 @@
-cat <<'EOF' > /var/www/my_webapp__3/db_config.php
 <?php
 declare(strict_types=1);
 
-const DB_HOST = '127.0.0.1';
-const DB_NAME = 'mosaic';
-const DB_USER = 'mosaic';
-const DB_PASS = 'Fesaja21';
+const MOSAIC_CONFIG_FILE = __DIR__ . '/data/config.php';
+const MOSAIC_LEGACY_CONTENT_FILE = __DIR__ . '/data/content.json';
+
+function mosaicLoadConfig(): ?array
+{
+    $envHost = getenv('MOSAIC_DB_HOST');
+    $envName = getenv('MOSAIC_DB_NAME');
+    $envUser = getenv('MOSAIC_DB_USER');
+    $envPass = getenv('MOSAIC_DB_PASS');
+
+    if (
+        is_string($envHost) && $envHost !== '' &&
+        is_string($envName) && $envName !== '' &&
+        is_string($envUser) && $envUser !== ''
+    ) {
+        return [
+            'host' => $envHost,
+            'name' => $envName,
+            'user' => $envUser,
+            'pass' => is_string($envPass) ? $envPass : '',
+        ];
+    }
+
+    if (is_file(MOSAIC_CONFIG_FILE)) {
+        $cfg = require MOSAIC_CONFIG_FILE;
+        if (is_array($cfg) && !empty($cfg['host']) && !empty($cfg['name']) && !empty($cfg['user'])) {
+            return [
+                'host' => (string) $cfg['host'],
+                'name' => (string) $cfg['name'],
+                'user' => (string) $cfg['user'],
+                'pass' => (string) ($cfg['pass'] ?? ''),
+            ];
+        }
+    }
+
+    return null;
+}
+
+function mosaicSaveConfig(array $cfg): void
+{
+    $dataDir = dirname(MOSAIC_CONFIG_FILE);
+    if (!is_dir($dataDir) && !mkdir($dataDir, 0775, true) && !is_dir($dataDir)) {
+        throw new RuntimeException('Verzeichnis data/ konnte nicht angelegt werden.');
+    }
+
+    $export = var_export([
+        'host' => (string) $cfg['host'],
+        'name' => (string) $cfg['name'],
+        'user' => (string) $cfg['user'],
+        'pass' => (string) ($cfg['pass'] ?? ''),
+    ], true);
+
+    $php = "<?php\ndeclare(strict_types=1);\n\nreturn " . $export . ";\n";
+    if (file_put_contents(MOSAIC_CONFIG_FILE, $php, LOCK_EX) === false) {
+        throw new RuntimeException('Konfigurationsdatei data/config.php konnte nicht geschrieben werden.');
+    }
+    @chmod(MOSAIC_CONFIG_FILE, 0640);
+}
+
+function mosaicCreatePdo(array $cfg, bool $includeDbName = true): PDO
+{
+    $dsn = 'mysql:host=' . $cfg['host'] . ';charset=utf8mb4';
+    if ($includeDbName) {
+        $dsn .= ';dbname=' . $cfg['name'];
+    }
+
+    return new PDO($dsn, $cfg['user'], $cfg['pass'], [
+        PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
+        PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
+        PDO::ATTR_EMULATE_PREPARES => false,
+    ]);
+}
 
 function mosaicDb(): PDO
 {
@@ -14,12 +81,12 @@ function mosaicDb(): PDO
         return $pdo;
     }
 
-    $dsn = 'mysql:host=' . DB_HOST . ';dbname=' . DB_NAME . ';charset=utf8mb4';
-    $pdo = new PDO($dsn, DB_USER, DB_PASS, [
-        PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
-        PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
-        PDO::ATTR_EMULATE_PREPARES => false,
-    ]);
+    $cfg = mosaicLoadConfig();
+    if ($cfg === null) {
+        throw new RuntimeException('Datenbank ist noch nicht konfiguriert.');
+    }
+
+    $pdo = mosaicCreatePdo($cfg, true);
     return $pdo;
 }
 
@@ -29,9 +96,10 @@ function ensureMosaicSchema(): void
     if ($initialized) {
         return;
     }
-    $initialized = true;
 
     $db = mosaicDb();
+    $initialized = true;
+
     $db->exec(
         "CREATE TABLE IF NOT EXISTS `mosaic_users` (
           `id` INT UNSIGNED NOT NULL AUTO_INCREMENT,
@@ -83,18 +151,35 @@ function ensureMosaicSchema(): void
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
     );
 
-    // Standard-Meta nur anlegen, wenn noch nicht vorhanden
+    $defaultAnnouncement = [
+        'enabled' => false,
+        'level' => 'info',
+        'title' => '',
+        'text' => '',
+        'cta_label' => '',
+        'cta_url' => '',
+    ];
+    $defaultEvents = [];
+
+    if (is_file(MOSAIC_LEGACY_CONTENT_FILE)) {
+        $rawJson = file_get_contents(MOSAIC_LEGACY_CONTENT_FILE);
+        if (is_string($rawJson) && $rawJson !== '') {
+            $decoded = json_decode($rawJson, true);
+            if (is_array($decoded)) {
+                if (isset($decoded['announcement']) && is_array($decoded['announcement'])) {
+                    $defaultAnnouncement = array_merge($defaultAnnouncement, $decoded['announcement']);
+                }
+                if (isset($decoded['events']) && is_array($decoded['events'])) {
+                    $defaultEvents = $decoded['events'];
+                }
+            }
+        }
+    }
+
     $metaCount = (int) $db->query("SELECT COUNT(*) FROM `mosaic_meta`")->fetchColumn();
     if ($metaCount === 0) {
         $defaultsMeta = [
-            'announcement' => json_encode([
-                'enabled' => false,
-                'level' => 'info',
-                'title' => '',
-                'text' => '',
-                'cta_label' => '',
-                'cta_url' => '',
-            ], JSON_UNESCAPED_UNICODE),
+            'announcement' => json_encode($defaultAnnouncement, JSON_UNESCAPED_UNICODE),
             'settings' => json_encode([
                 'site_title' => 'Mosaic – Safe Space',
                 'school_line' => 'Carl-Krämer-Realschule Hilchenbach',
@@ -112,7 +197,29 @@ function ensureMosaicSchema(): void
         }
     }
 
-    // Standard-Blöcke nur anlegen, wenn Tabelle komplett leer ist
+    $eventCount = (int) $db->query("SELECT COUNT(*) FROM `mosaic_events`")->fetchColumn();
+    if ($eventCount === 0 && !empty($defaultEvents)) {
+        $evStmt = $db->prepare(
+            "INSERT IGNORE INTO `mosaic_events` (`id`, `title`, `event_date`, `start_time`, `end_time`, `location`, `category`, `description`)
+             VALUES (:id, :title, :ev_date, :st, :et, :loc, :cat, :desc)"
+        );
+        foreach ($defaultEvents as $idx => $ev) {
+            if (!is_array($ev) || empty($ev['title']) || empty($ev['event_date'])) {
+                continue;
+            }
+            $evStmt->execute([
+                ':id' => (string) ($ev['id'] ?? ('ev_mig_' . ($idx + 1))),
+                ':title' => (string) $ev['title'],
+                ':ev_date' => (string) $ev['event_date'],
+                ':st' => (string) ($ev['start_time'] ?? ''),
+                ':et' => (string) ($ev['end_time'] ?? ''),
+                ':loc' => (string) ($ev['location'] ?? ''),
+                ':cat' => (string) ($ev['category'] ?? 'Offener Treff'),
+                ':desc' => (string) ($ev['description'] ?? ''),
+            ]);
+        }
+    }
+
     $blockCount = (int) $db->query("SELECT COUNT(*) FROM `mosaic_blocks`")->fetchColumn();
     if ($blockCount === 0) {
         $stmt = $db->prepare(
@@ -145,6 +252,208 @@ function ensureMosaicSchema(): void
     }
 }
 
+function ensureMosaicConfiguredOrRenderSetup(): bool
+{
+    $cfg = mosaicLoadConfig();
+
+    if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['setup_action'] ?? '') === 'init_mosaic') {
+        $host = trim((string) ($_POST['db_host'] ?? '127.0.0.1'));
+        $name = preg_replace('/[^a-zA-Z0-9_]/', '', (string) ($_POST['db_name'] ?? 'mosaic')) ?: 'mosaic';
+        $user = trim((string) ($_POST['db_user'] ?? 'mosaic'));
+        $pass = (string) ($_POST['db_pass'] ?? '');
+        $adminUser = strtolower(trim((string) ($_POST['admin_user'] ?? '')));
+        $adminPass = (string) ($_POST['admin_pass'] ?? '');
+
+        $setupErrors = [];
+        if ($host === '' || $name === '' || $user === '') {
+            $setupErrors[] = 'Bitte Host, Datenbankname und Benutzername angeben.';
+        }
+
+        if (empty($setupErrors)) {
+            try {
+                $candidate = [
+                    'host' => $host,
+                    'name' => $name,
+                    'user' => $user,
+                    'pass' => $pass,
+                ];
+
+                try {
+                    mosaicCreatePdo($candidate, true);
+                } catch (PDOException $ex) {
+                    $serverPdo = mosaicCreatePdo($candidate, false);
+                    $serverPdo->exec(
+                        "CREATE DATABASE IF NOT EXISTS `" . $name . "` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"
+                    );
+                    mosaicCreatePdo($candidate, true);
+                }
+
+                mosaicSaveConfig($candidate);
+                ensureMosaicSchema();
+
+                $db = mosaicDb();
+                $existingUsers = (int) $db->query("SELECT COUNT(*) FROM `mosaic_users`")->fetchColumn();
+                if ($existingUsers === 0) {
+                    if ($adminUser === '' || strlen($adminPass) < 8) {
+                        $setupErrors[] = 'Für den ersten Admin-Account bitte einen Benutzernamen und ein Passwort mit mindestens 8 Zeichen angeben.';
+                    } else {
+                        $ins = $db->prepare(
+                            "INSERT INTO `mosaic_users` (`username`, `password_hash`, `role`, `active`)
+                             VALUES (:u, :h, 'admin', 1)"
+                        );
+                        $ins->execute([
+                            ':u' => $adminUser,
+                            ':h' => password_hash($adminPass, PASSWORD_DEFAULT),
+                        ]);
+                    }
+                }
+
+                if (empty($setupErrors)) {
+                    header('Location: ' . strtok((string) ($_SERVER['REQUEST_URI'] ?? 'index.php'), '?'));
+                    exit;
+                }
+            } catch (Throwable $e) {
+                $setupErrors[] = 'Einrichtung fehlgeschlagen: ' . $e->getMessage();
+            }
+        }
+
+        renderMosaicSetupPage(
+            $setupErrors,
+            $host,
+            $name,
+            $user,
+            $adminUser
+        );
+        return false;
+    }
+
+    if ($cfg === null) {
+        renderMosaicSetupPage([], '127.0.0.1', 'mosaic', 'mosaic', 'admin');
+        return false;
+    }
+
+    try {
+        ensureMosaicSchema();
+        $db = mosaicDb();
+        $userCount = (int) $db->query("SELECT COUNT(*) FROM `mosaic_users`")->fetchColumn();
+        if ($userCount === 0) {
+            renderMosaicSetupPage(
+                ['Datenbank ist bereit – bitte jetzt den ersten Team-Account anlegen.'],
+                $cfg['host'],
+                $cfg['name'],
+                $cfg['user'],
+                'admin',
+                true
+            );
+            return false;
+        }
+    } catch (Throwable $e) {
+        renderMosaicSetupPage(
+            ['Datenbankverbindung noch nicht aktiv: ' . $e->getMessage()],
+            $cfg['host'],
+            $cfg['name'],
+            $cfg['user'],
+            'admin'
+        );
+        return false;
+    }
+
+    return true;
+}
+
+function renderMosaicSetupPage(
+    array $errors,
+    string $host,
+    string $name,
+    string $user,
+    string $adminUser,
+    bool $onlyAdminStep = false
+): void {
+    http_response_code(200);
+    $esc = static fn(string $v): string => htmlspecialchars($v, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+    ?>
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Mosaic – Automatische Ersteinrichtung</title>
+  <link rel="stylesheet" href="assets/style.css">
+  <style>
+    .setup-wrap { max-width: 560px; margin: 48px auto; }
+    .setup-field { margin-bottom: 14px; }
+    .setup-field label { display: block; font-weight: 600; font-size: 0.9rem; margin-bottom: 5px; }
+    .setup-field input {
+      width: 100%; padding: 10px 12px; border: 1px solid #d5c7d0;
+      border-radius: 10px; font-size: 0.95rem; font-family: inherit; background: #fff;
+    }
+    .setup-err {
+      background: #fdecec; color: #8c1c23; border: 1px solid #f5c2c7;
+      padding: 12px 14px; border-radius: 12px; margin-bottom: 16px; font-weight: 600;
+    }
+  </style>
+</head>
+<body>
+<main class="container setup-wrap">
+  <div class="surface">
+    <span class="tag">Erststart</span>
+    <h1 style="margin:10px 0 6px; color:var(--mosaic-plum); font-size:1.5rem;">Mosaic automatisch einrichten</h1>
+    <p style="margin:0 0 18px; color:var(--mosaic-muted); font-size:0.94rem;">
+      Beim ersten Start legt PHP die Konfiguration, Tabellen und Standardinhalte automatisch an.
+    </p>
+
+    <?php foreach ($errors as $err): ?>
+      <div class="setup-err"><?= $esc($err) ?></div>
+    <?php endforeach; ?>
+
+    <form method="post">
+      <input type="hidden" name="setup_action" value="init_mosaic">
+
+      <?php if (!$onlyAdminStep): ?>
+        <div class="setup-field">
+          <label for="db_host">Datenbank-Host</label>
+          <input id="db_host" name="db_host" type="text" required value="<?= $esc($host) ?>">
+        </div>
+        <div class="setup-field">
+          <label for="db_name">Datenbankname</label>
+          <input id="db_name" name="db_name" type="text" required value="<?= $esc($name) ?>">
+        </div>
+        <div class="setup-field">
+          <label for="db_user">Datenbank-Benutzer</label>
+          <input id="db_user" name="db_user" type="text" required value="<?= $esc($user) ?>">
+        </div>
+        <div class="setup-field">
+          <label for="db_pass">Datenbank-Passwort</label>
+          <input id="db_pass" name="db_pass" type="password" autocomplete="new-password">
+        </div>
+      <?php else: ?>
+        <input type="hidden" name="db_host" value="<?= $esc($host) ?>">
+        <input type="hidden" name="db_name" value="<?= $esc($name) ?>">
+        <input type="hidden" name="db_user" value="<?= $esc($user) ?>">
+        <input type="hidden" name="db_pass" value="<?= $esc((string) (mosaicLoadConfig()['pass'] ?? '')) ?>">
+      <?php endif; ?>
+
+      <hr style="border:none; border-top:1px solid var(--mosaic-line); margin:18px 0;">
+      <div class="setup-field">
+        <label for="admin_user">Erster Team-Benutzername</label>
+        <input id="admin_user" name="admin_user" type="text" required value="<?= $esc($adminUser) ?>">
+      </div>
+      <div class="setup-field">
+        <label for="admin_pass">Erstes Team-Passwort (mind. 8 Zeichen)</label>
+        <input id="admin_pass" name="admin_pass" type="password" required minlength="8" autocomplete="new-password">
+      </div>
+
+      <button class="btn" style="width:100%; justify-content:center; background:var(--mosaic-wine); color:#fff;" type="submit">
+        Jetzt automatisch einrichten
+      </button>
+    </form>
+  </div>
+</main>
+</body>
+</html>
+    <?php
+}
+
 function verifyDbCredentials(string $username, string $password): bool
 {
     ensureMosaicSchema();
@@ -163,5 +472,3 @@ function verifyDbCredentials(string $username, string $password): bool
     }
     return password_verify($password, (string) $row['password_hash']);
 }
-EOF
-chown my_webapp__3:my_webapp__3 /var/www/my_webapp__3/db_config.php && chmod 640 /var/www/my_webapp__3/db_config.php && systemctl reload php8.6-fpm
