@@ -33,7 +33,7 @@ img {
 }
 
 .container {
-  max-width: 1080px;
+  max-width: 1120px;
   margin: 0 auto;
   padding: 0 20px;
 }
@@ -226,7 +226,7 @@ img {
   background: var(--mosaic-surface);
   border: 1px solid var(--mosaic-line);
   border-radius: var(--mosaic-radius);
-  padding: 20px;
+  padding: 22px;
 }
 
 .calendar-layout {
@@ -364,7 +364,6 @@ img {
   color: var(--mosaic-wine);
 }
 
-/* Mobile & Tablet Fixes */
 @media (max-width: 768px) {
   .container {
     padding-left: 12px;

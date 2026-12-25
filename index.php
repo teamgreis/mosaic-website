@@ -168,6 +168,7 @@ $socialImage = resolveSocialImage();
         <?php foreach ($blocks as $b): ?>
           <li><a href="#block-<?= h((string) $b['id']) ?>"><?= h((string) $b['title']) ?></a></li>
         <?php endforeach; ?>
+        <li><a href="teachers.php">Lehrer-Portal</a></li>
         <li><a href="display.php?mode=ads">Monitore</a></li>
         <li><a class="nav-pill" href="admin.php">Team-Studio</a></li>
       </ul>
@@ -329,6 +330,7 @@ $socialImage = resolveSocialImage();
   <div class="container footer-inner">
     <span><?= h((string) $settings['legal_note']) ?></span>
     <div style="display:flex; gap:14px; flex-wrap:wrap;">
+      <a href="teachers.php">Lehrer-Portal</a>
       <a href="display.php?mode=ads">Werbe-Monitor</a>
       <a href="display.php?mode=static">Statik-Monitor</a>
       <a href="admin.php">Team-Login</a>

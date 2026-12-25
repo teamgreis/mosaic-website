@@ -6,7 +6,7 @@ if (!ensureMosaicConfiguredOrRenderSetup()) {
     exit;
 }
 
-function h(string $v): string
+function dh(string $v): string
 {
     return htmlspecialchars($v, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
 }
@@ -71,8 +71,8 @@ $slides = array_values(array_filter($slideRows, static function (array $s) use (
 if (empty($slides)) {
     $slides[] = [
         'id' => 'fallback',
-        'title' => (string) $settings['site_title'],
-        'badge' => 'Info',
+        'title' => 'Willkommen im Mosaic Safe Space',
+        'badge' => 'Safe Space',
         'body' => (string) $settings['school_line'],
         'image_url' => is_file(__DIR__ . '/assets/mosaic-banner.png') ? 'assets/mosaic-banner.png' : '',
         'duration_sec' => 12,
@@ -89,92 +89,107 @@ $p2 = preg_match('/^#[0-9a-fA-F]{6}$/', (string) $settings['accent_secondary']) 
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta http-equiv="refresh" content="90">
-  <title><?= h((string) $settings['site_title']) ?> – Monitor</title>
+  <title><?= dh((string) $settings['site_title']) ?> – Monitor</title>
   <link rel="stylesheet" href="assets/style.css">
   <style>
     :root {
-      --mosaic-wine: <?= h($p1) ?>;
-      --mosaic-plum: <?= h($p2) ?>;
+      --mosaic-wine: <?= dh($p1) ?>;
+      --mosaic-plum: <?= dh($p2) ?>;
     }
     body.kiosk {
       margin: 0;
       min-height: 100vh;
-      background: #140914;
+      background: #120813;
       color: #fff;
       display: flex;
       flex-direction: column;
-      overflow: hidden;
+      overflow-x: hidden;
     }
     .kiosk-top {
       display: flex;
       justify-content: space-between;
       align-items: center;
-      padding: 18px 28px;
+      padding: 16px 32px;
       background: linear-gradient(135deg, var(--mosaic-wine), var(--mosaic-plum));
-      gap: 16px;
+      gap: 20px;
     }
     .kiosk-clock {
-      font-size: clamp(1.3rem, 2.4vw, 2.2rem);
+      font-size: clamp(1.4rem, 2.5vw, 2.2rem);
       font-weight: 800;
-      letter-spacing: 0.03em;
+      letter-spacing: 0.04em;
+      white-space: nowrap;
     }
     .kiosk-main {
       flex: 1;
       display: grid;
-      grid-template-columns: minmax(0, 1.6fr) minmax(300px, 1fr);
-      gap: 24px;
-      padding: 24px 28px;
+      grid-template-columns: minmax(0, 1.55fr) minmax(300px, 1fr);
+      gap: 28px;
+      padding: 28px 32px;
+      align-items: start;
     }
     .kiosk-main.is-static {
       grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
     }
     .slide-stage {
-      position: relative;
-      background: rgba(255, 255, 255, 0.06);
+      background: rgba(255, 255, 255, 0.05);
       border: 1px solid rgba(255, 255, 255, 0.14);
-      border-radius: 20px;
+      border-radius: 22px;
       padding: 28px;
-      display: flex;
-      flex-direction: column;
-      justify-content: space-between;
     }
     .slide-panel { display: none; }
     .slide-panel.is-active { display: block; }
     .slide-img {
-      max-height: 280px;
+      display: block;
       width: 100%;
-      object-fit: cover;
+      max-height: 220px;
+      object-fit: contain;
+      background: #0d050e;
       border-radius: 14px;
-      margin-bottom: 18px;
+      margin-bottom: 20px;
+      padding: 8px;
     }
     .side-board {
-      background: rgba(255, 255, 255, 0.06);
+      background: rgba(255, 255, 255, 0.05);
       border: 1px solid rgba(255, 255, 255, 0.14);
-      border-radius: 20px;
-      padding: 22px;
+      border-radius: 22px;
+      padding: 24px 26px;
     }
     .board-item {
-      padding: 12px 0;
+      padding: 14px 0;
       border-bottom: 1px solid rgba(255, 255, 255, 0.12);
     }
-    .board-item:last-child { border-bottom: none; }
+    .board-item:last-child { border-bottom: none; padding-bottom: 0; }
     .ticker {
       background: var(--mosaic-wine);
-      padding: 10px 28px;
-      font-size: 0.95rem;
+      padding: 11px 32px;
+      font-size: 0.92rem;
       display: flex;
       justify-content: space-between;
       gap: 16px;
+      flex-wrap: wrap;
+    }
+    @media (max-width: 900px) {
+      .kiosk-main {
+        grid-template-columns: 1fr;
+        padding: 18px 16px;
+        gap: 18px;
+      }
+      .kiosk-top, .ticker {
+        padding-left: 16px;
+        padding-right: 16px;
+      }
     }
   </style>
 </head>
 <body class="kiosk">
   <header class="kiosk-top">
     <div>
-      <strong style="font-size:1.25rem;"><?= h((string) $settings['site_title']) ?></strong>
-      <div style="font-size:0.9rem; opacity:0.9;"><?= h((string) $settings['school_line']) ?> · Modus: <?= h(strtoupper($mode)) ?></div>
+      <strong style="font-size:1.2rem;"><?= dh((string) $settings['site_title']) ?></strong>
+      <div style="font-size:0.88rem; opacity:0.88;">
+        <?= dh((string) $settings['school_line']) ?> · Modus: <?= dh(strtoupper($mode)) ?>
+      </div>
     </div>
-    <div class="kiosk-clock" id="kiosk-clock"><?= h(date('H:i')) ?></div>
+    <div class="kiosk-clock" id="kiosk-clock"><?= dh(date('H:i')) ?></div>
   </header>
 
   <main class="kiosk-main <?= $mode === 'static' ? 'is-static' : '' ?>">
@@ -187,14 +202,14 @@ $p2 = preg_match('/^#[0-9a-fA-F]{6}$/', (string) $settings['accent_secondary']) 
         ?>
           <article class="slide-panel <?= $idx === 0 ? 'is-active' : '' ?>" data-duration="<?= $dur ?>">
             <?php if ($safeImg !== ''): ?>
-              <img class="slide-img" src="<?= h($safeImg) ?>" alt="">
+              <img class="slide-img" src="<?= dh($safeImg) ?>" alt="">
             <?php endif; ?>
-            <span class="tag"><?= h((string) ($sl['badge'] ?? 'Info')) ?></span>
-            <h1 style="margin:12px 0 10px; font-size:clamp(1.6rem, 3vw, 2.5rem); color:#fff;">
-              <?= h((string) ($sl['title'] ?? '')) ?>
+            <span class="tag"><?= dh((string) ($sl['badge'] ?? 'Info')) ?></span>
+            <h1 style="margin:12px 0 10px; font-size:clamp(1.5rem, 2.6vw, 2.2rem); color:#fff;">
+              <?= dh((string) ($sl['title'] ?? '')) ?>
             </h1>
-            <p style="font-size:clamp(1.05rem, 1.7vw, 1.35rem); line-height:1.5; color:rgba(255,255,255,0.9); margin:0;">
-              <?= nl2br(h((string) ($sl['body'] ?? ''))) ?>
+            <p style="font-size:clamp(1rem, 1.4vw, 1.2rem); line-height:1.55; color:rgba(255,255,255,0.9); margin:0;">
+              <?= nl2br(dh((string) ($sl['body'] ?? ''))) ?>
             </p>
           </article>
         <?php endforeach; ?>
@@ -202,27 +217,25 @@ $p2 = preg_match('/^#[0-9a-fA-F]{6}$/', (string) $settings['accent_secondary']) 
     <?php else: ?>
       <?php foreach ($slides as $sl): ?>
         <section class="slide-stage">
-          <div>
-            <span class="tag"><?= h((string) ($sl['badge'] ?? 'Info')) ?></span>
-            <h2 style="margin:10px 0 8px; color:#fff;"><?= h((string) ($sl['title'] ?? '')) ?></h2>
-            <p style="margin:0; color:rgba(255,255,255,0.88);"><?= nl2br(h((string) ($sl['body'] ?? ''))) ?></p>
-          </div>
+          <span class="tag"><?= dh((string) ($sl['badge'] ?? 'Info')) ?></span>
+          <h2 style="margin:12px 0 8px; color:#fff; font-size:1.35rem;"><?= dh((string) ($sl['title'] ?? '')) ?></h2>
+          <p style="margin:0; color:rgba(255,255,255,0.88); line-height:1.55;"><?= nl2br(dh((string) ($sl['body'] ?? ''))) ?></p>
         </section>
       <?php endforeach; ?>
     <?php endif; ?>
 
     <aside class="side-board">
-      <h2 style="margin:0 0 12px; font-size:1.2rem; color:#fff;">Nächste Termine</h2>
+      <h2 style="margin:0 0 10px; font-size:1.25rem; color:#fff;">Nächste Termine</h2>
       <?php if (empty($upcomingEvents)): ?>
         <p style="margin:0; color:rgba(255,255,255,0.75);">Aktuell keine kommenden Termine eingetragen.</p>
       <?php else: ?>
         <?php foreach ($upcomingEvents as $ev): ?>
           <div class="board-item">
-            <div style="font-weight:700;"><?= h((string) $ev['title']) ?></div>
-            <div style="font-size:0.88rem; color:rgba(255,255,255,0.78);">
-              <?= h((string) $ev['event_date']) ?>
-              <?= (string) $ev['start_time'] !== '' ? ' · ' . h((string) $ev['start_time']) : '' ?>
-              <?= (string) $ev['location'] !== '' ? ' · ' . h((string) $ev['location']) : '' ?>
+            <div style="font-weight:700; font-size:1.02rem;"><?= dh((string) $ev['title']) ?></div>
+            <div style="font-size:0.88rem; color:rgba(255,255,255,0.78); margin-top:4px;">
+              <?= dh((string) $ev['event_date']) ?>
+              <?= (string) $ev['start_time'] !== '' ? ' · ' . dh((string) $ev['start_time']) : '' ?>
+              <?= (string) $ev['location'] !== '' ? ' · ' . dh((string) $ev['location']) : '' ?>
             </div>
           </div>
         <?php endforeach; ?>
@@ -233,12 +246,12 @@ $p2 = preg_match('/^#[0-9a-fA-F]{6}$/', (string) $settings['accent_secondary']) 
   <footer class="ticker">
     <span>
       <?php if (!empty($announcement['enabled']) && ((string) $announcement['title'] !== '' || (string) $announcement['text'] !== '')): ?>
-        <strong><?= h((string) $announcement['title']) ?>:</strong> <?= h((string) $announcement['text']) ?>
+        <strong><?= dh((string) $announcement['title']) ?>:</strong> <?= dh((string) $announcement['text']) ?>
       <?php else: ?>
-        Mosaic Safe Space · <?= h((string) $settings['school_line']) ?>
+        Mosaic Safe Space · <?= dh((string) $settings['school_line']) ?>
       <?php endif; ?>
     </span>
-    <span><?= h(date('d.m.Y')) ?></span>
+    <span><?= dh(date('d.m.Y')) ?></span>
   </footer>
 
   <script>
