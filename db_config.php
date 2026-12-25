@@ -4,7 +4,7 @@ declare(strict_types=1);
 const DB_HOST = '127.0.0.1';
 const DB_NAME = 'mosaic';
 const DB_USER = 'mosaic';
-const DB_PASS = '*Fesaja21';
+const DB_PASS = 'Fesaja21';
 
 function mosaicDb(): PDO
 {
