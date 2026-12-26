@@ -4,7 +4,7 @@ declare(strict_types=1);
 const MOSAIC_DATA_DIR = __DIR__ . '/data';
 const MOSAIC_CONFIG_FILE = MOSAIC_DATA_DIR . '/config.php';
 const MOSAIC_LEGACY_CONTENT_FILE = MOSAIC_DATA_DIR . '/content.json';
-const MOSAIC_LATEST_SCHEMA_VERSION = 4;
+const MOSAIC_LATEST_SCHEMA_VERSION = 5;
 
 function mosaicSendSecurityHeaders(): void
 {
@@ -206,6 +206,16 @@ function mosaicSetSchemaVersion(PDO $db, int $version): void
     $stmt->execute([':v' => (string) $version]);
 }
 
+function mosaicHasColumn(PDO $db, string $table, string $column): bool
+{
+    $stmt = $db->prepare(
+        "SELECT COUNT(*) FROM `information_schema`.`COLUMNS`
+         WHERE `TABLE_SCHEMA` = DATABASE() AND `TABLE_NAME` = :t AND `COLUMN_NAME` = :c"
+    );
+    $stmt->execute([':t' => $table, ':c' => $column]);
+    return (int) $stmt->fetchColumn() > 0;
+}
+
 function runMosaicMigrations(PDO $db): void
 {
     $current = mosaicGetSchemaVersion($db);
@@ -334,6 +344,8 @@ function runMosaicMigrations(PDO $db): void
             "CREATE TABLE IF NOT EXISTS `mosaic_students` (
               `id` VARCHAR(40) NOT NULL,
               `username` VARCHAR(64) DEFAULT NULL,
+              `first_name` VARCHAR(80) NOT NULL DEFAULT '',
+              `last_name` VARCHAR(80) NOT NULL DEFAULT '',
               `display_name` VARCHAR(140) NOT NULL,
               `class_label` VARCHAR(60) NOT NULL DEFAULT '',
               `group_tag` VARCHAR(80) NOT NULL DEFAULT 'Offener Raum',
@@ -371,6 +383,7 @@ function runMosaicMigrations(PDO $db): void
               `notes` TEXT NOT NULL,
               `follow_up` TEXT NOT NULL,
               `attendees_json` LONGTEXT NOT NULL,
+              `student_ids_json` LONGTEXT NOT NULL,
               `visible_to_students` TINYINT(1) NOT NULL DEFAULT 1,
               `visible_to_parents` TINYINT(1) NOT NULL DEFAULT 0,
               `created_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -593,7 +606,7 @@ function runMosaicMigrations(PDO $db): void
 
         $rolePerms = [
             'admin' => array_column($perms, 0),
-            'editor' => ['dashboard.view', 'calendar.view', 'calendar.create', 'calendar.edit', 'students.view', 'classbook.view'],
+            'editor' => ['dashboard.view', 'calendar.view', 'calendar.create', 'calendar.edit', 'students.view', 'students.create', 'students.edit', 'classbook.view', 'classbook.create', 'classbook.edit'],
             'teacher' => ['dashboard.view', 'calendar.view', 'students.view', 'classbook.view', 'classbook.create', 'requests.view_assigned', 'requests.manage_assigned'],
             'student' => ['calendar.view', 'classbook.view'],
             'parent' => ['calendar.view', 'classbook.view'],
@@ -609,6 +622,76 @@ function runMosaicMigrations(PDO $db): void
 
         mosaicSetSchemaVersion($db, 4);
         $current = 4;
+    }
+
+    if ($current < 5) {
+        $db->exec(
+            "CREATE TABLE IF NOT EXISTS `mosaic_classes` (
+              `id` VARCHAR(40) NOT NULL,
+              `class_name` VARCHAR(60) NOT NULL,
+              `grade_label` VARCHAR(40) NOT NULL DEFAULT '',
+              `teacher_1` VARCHAR(120) NOT NULL DEFAULT '',
+              `teacher_2` VARCHAR(120) NOT NULL DEFAULT '',
+              `notes` VARCHAR(255) NOT NULL DEFAULT '',
+              `sort_order` INT NOT NULL DEFAULT 0,
+              PRIMARY KEY (`id`),
+              UNIQUE KEY `uniq_class_name` (`class_name`),
+              KEY `idx_class_sort` (`sort_order`, `class_name`)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
+        );
+
+        if (!mosaicHasColumn($db, 'mosaic_students', 'first_name')) {
+            $db->exec("ALTER TABLE `mosaic_students` ADD COLUMN `first_name` VARCHAR(80) NOT NULL DEFAULT '' AFTER `username`");
+        }
+        if (!mosaicHasColumn($db, 'mosaic_students', 'last_name')) {
+            $db->exec("ALTER TABLE `mosaic_students` ADD COLUMN `last_name` VARCHAR(80) NOT NULL DEFAULT '' AFTER `first_name`");
+        }
+        if (!mosaicHasColumn($db, 'mosaic_classbook_entries', 'student_ids_json')) {
+            $db->exec("ALTER TABLE `mosaic_classbook_entries` ADD COLUMN `student_ids_json` LONGTEXT NOT NULL AFTER `attendees_json`");
+        }
+
+        $existingStudents = $db->query("SELECT `id`, `first_name`, `last_name`, `display_name` FROM `mosaic_students`")->fetchAll();
+        $updStudent = $db->prepare(
+            "UPDATE `mosaic_students` SET `first_name` = :fn, `last_name` = :ln, `display_name` = :dn WHERE `id` = :id"
+        );
+        foreach ($existingStudents as $st) {
+            $fn = trim((string) ($st['first_name'] ?? ''));
+            $ln = trim((string) ($st['last_name'] ?? ''));
+            $dn = trim((string) ($st['display_name'] ?? ''));
+            if ($fn === '' && $ln === '' && $dn !== '') {
+                $parts = preg_split('/\s+/', $dn, 2) ?: [$dn];
+                $fn = trim($parts[0] ?? '');
+                $ln = trim($parts[1] ?? '');
+            }
+            $finalDn = trim($fn . ' ' . $ln) ?: $dn;
+            $updStudent->execute([
+                ':id' => (string) $st['id'],
+                ':fn' => $fn,
+                ':ln' => $ln,
+                ':dn' => $finalDn,
+            ]);
+        }
+
+        $existingClasses = $db->query("SELECT DISTINCT TRIM(`class_label`) AS c FROM `mosaic_students` WHERE TRIM(`class_label`) != ''")->fetchAll();
+        $insClass = $db->prepare(
+            "INSERT IGNORE INTO `mosaic_classes` (`id`, `class_name`, `grade_label`, `teacher_1`, `teacher_2`, `notes`, `sort_order`)
+             VALUES (:id, :cname, :glabel, '', '', '', :ord)"
+        );
+        $ord = 1;
+        foreach ($existingClasses as $cRow) {
+            $cName = (string) ($cRow['c'] ?? '');
+            if ($cName !== '') {
+                $insClass->execute([
+                    ':id' => 'cls_' . substr(md5(mb_strtolower($cName)), 0, 12),
+                    ':cname' => $cName,
+                    ':glabel' => preg_replace('/[^0-9]/', '', $cName) ?? '',
+                    ':ord' => $ord++,
+                ]);
+            }
+        }
+
+        mosaicSetSchemaVersion($db, 5);
+        $current = 5;
     }
 }
 
@@ -664,6 +747,149 @@ function mosaicWriteAuditLog(
         ':tid' => $targetId,
         ':det' => mb_substr($details, 0, 250),
     ]);
+}
+
+function mosaicNormalizeToken(string $val): string
+{
+    $s = mb_strtolower(trim($val), 'UTF-8');
+    $s = str_replace(['ä', 'ö', 'ü', 'ß'], ['ae', 'oe', 'ue', 'ss'], $s);
+    $s = preg_replace('/[^\p{L}\p{N}]+/u', ' ', $s) ?? $s;
+    return trim(preg_replace('/\s+/', ' ', $s) ?? $s);
+}
+
+/**
+ * Ordnet Freitext-Namen/Kürzel (z. B. "felix", "felix g", "Felix G", "Felix Greis")
+ * gegen die Schülerliste zu.
+ *
+ * Rückgabe:
+ * - resolved_student_ids: array<string>
+ * - matched_labels: array<string>
+ * - ambiguous_groups: array<int, array{query: string, candidates: array<int, array<string, mixed>>}>
+ */
+function mosaicResolveStudentMentions(array $rawTokens, array $students): array
+{
+    $normStudents = [];
+    foreach ($students as $st) {
+        $id = (string) ($st['id'] ?? '');
+        $fn = trim((string) ($st['first_name'] ?? ''));
+        $ln = trim((string) ($st['last_name'] ?? ''));
+        $dn = trim((string) ($st['display_name'] ?? ''));
+        if ($fn === '' && $ln === '' && $dn !== '') {
+            $parts = preg_split('/\s+/', $dn, 2) ?: [$dn];
+            $fn = trim($parts[0] ?? '');
+            $ln = trim($parts[1] ?? '');
+        }
+        $fullDisplay = trim($fn . ' ' . $ln) ?: $dn;
+        $nFirst = mosaicNormalizeToken($fn);
+        $nLast = mosaicNormalizeToken($ln);
+        $nFull = mosaicNormalizeToken($fullDisplay);
+        $firstInitial = $nFirst !== '' ? mb_substr($nFirst, 0, 1, 'UTF-8') : '';
+        $lastInitial = $nLast !== '' ? mb_substr($nLast, 0, 1, 'UTF-8') : '';
+
+        $normStudents[] = [
+            'id' => $id,
+            'first_name' => $fn,
+            'last_name' => $ln,
+            'display_name' => $fullDisplay,
+            'class_label' => trim((string) ($st['class_label'] ?? '')),
+            'n_first' => $nFirst,
+            'n_last' => $nLast,
+            'n_full' => $nFull,
+            'n_first_last_init' => ($nFirst !== '' && $lastInitial !== '') ? ($nFirst . ' ' . $lastInitial) : '',
+            'n_last_first_init' => ($nLast !== '' && $firstInitial !== '') ? ($nLast . ' ' . $firstInitial) : '',
+            'n_first_init_last' => ($firstInitial !== '' && $nLast !== '') ? ($firstInitial . ' ' . $nLast) : '',
+        ];
+    }
+
+    $resolvedIds = [];
+    $matchedLabels = [];
+    $ambiguousGroups = [];
+
+    foreach ($rawTokens as $raw) {
+        $qOrig = trim((string) $raw);
+        if ($qOrig === '') {
+            continue;
+        }
+        $q = mosaicNormalizeToken($qOrig);
+        if ($q === '') {
+            continue;
+        }
+
+        // 1. Exakter voller Name ("felix greis")
+        $exactFull = array_values(array_filter(
+            $normStudents,
+            static fn(array $s): bool => $s['n_full'] !== '' && $s['n_full'] === $q
+        ));
+        if (count($exactFull) === 1) {
+            $sid = $exactFull[0]['id'];
+            $resolvedIds[$sid] = $sid;
+            $matchedLabels[$sid] = $exactFull[0]['display_name'];
+            continue;
+        }
+        if (count($exactFull) > 1) {
+            $ambiguousGroups[] = ['query' => $qOrig, 'candidates' => $exactFull];
+            continue;
+        }
+
+        // 2. Vorname + Nachnamen-Initiale ("felix g") oder umgekehrt
+        $parts = explode(' ', $q);
+        if (count($parts) === 2) {
+            [$p0, $p1] = $parts;
+            $initMatches = array_values(array_filter(
+                $normStudents,
+                static function (array $s) use ($q, $p0, $p1): bool {
+                    if ($s['n_first_last_init'] === $q || $s['n_last_first_init'] === $q || $s['n_first_init_last'] === $q) {
+                        return true;
+                    }
+                    if ($s['n_first'] === $p0 && $s['n_last'] !== '' && str_starts_with($s['n_last'], $p1)) {
+                        return true;
+                    }
+                    if ($s['n_last'] === $p0 && $s['n_first'] !== '' && str_starts_with($s['n_first'], $p1)) {
+                        return true;
+                    }
+                    return false;
+                }
+            ));
+            if (count($initMatches) === 1) {
+                $sid = $initMatches[0]['id'];
+                $resolvedIds[$sid] = $sid;
+                $matchedLabels[$sid] = $initMatches[0]['display_name'];
+                continue;
+            }
+            if (count($initMatches) > 1) {
+                $ambiguousGroups[] = ['query' => $qOrig, 'candidates' => $initMatches];
+                continue;
+            }
+        }
+
+        // 3. Einzelner Vor- oder Nachname ("felix")
+        if (count($parts) === 1) {
+            $singleMatches = array_values(array_filter(
+                $normStudents,
+                static fn(array $s): bool => ($s['n_first'] !== '' && $s['n_first'] === $q)
+                    || ($s['n_last'] !== '' && $s['n_last'] === $q)
+            ));
+            if (count($singleMatches) === 1) {
+                $sid = $singleMatches[0]['id'];
+                $resolvedIds[$sid] = $sid;
+                $matchedLabels[$sid] = $singleMatches[0]['display_name'];
+                continue;
+            }
+            if (count($singleMatches) > 1) {
+                $ambiguousGroups[] = ['query' => $qOrig, 'candidates' => $singleMatches];
+                continue;
+            }
+        }
+
+        // Unbekannter / freier Eintrag bleibt als Label erhalten
+        $matchedLabels['free_' . md5($q)] = $qOrig;
+    }
+
+    return [
+        'resolved_student_ids' => array_values($resolvedIds),
+        'matched_labels' => array_values($matchedLabels),
+        'ambiguous_groups' => $ambiguousGroups,
+    ];
 }
 
 function ensureMosaicSchema(): void

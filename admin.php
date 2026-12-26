@@ -85,6 +85,7 @@ function isValidId(string $id): bool
 $db = mosaicDb();
 $notices = [];
 $errors = [];
+$disambiguationPrompt = null;
 
 if (isset($_GET['logout'])) {
     if (!empty($_SESSION['mosaic_db_user'])) {
@@ -153,6 +154,7 @@ if ($currentUser !== null && ($_GET['export'] ?? '') === 'json') {
             'blocks' => "SELECT * FROM `mosaic_blocks`",
             'break_duty' => "SELECT * FROM `mosaic_break_duty`",
             'slides' => "SELECT * FROM `mosaic_slides`",
+            'classes' => "SELECT * FROM `mosaic_classes`",
             'students' => "SELECT * FROM `mosaic_students`",
             'parent_students' => "SELECT * FROM `mosaic_parent_students`",
             'classbook_entries' => "SELECT * FROM `mosaic_classbook_entries`",
@@ -322,30 +324,93 @@ if ($currentUser !== null && $_SERVER['REQUEST_METHOD'] === 'POST') {
                     mosaicWriteAuditLog($db, $currentUser, 'duty.delete', 'break_duty', $dutyId, 'Pausen-Eintrag entfernt');
                     $notices[] = 'Eintrag entfernt.';
                 }
+            } elseif ($action === 'save_class') {
+                if (!mosaicHasPermission($db, $currentUser, 'students.edit')) {
+                    $errors[] = 'Keine Berechtigung zum Anlegen oder Bearbeiten von Klassen.';
+                } else {
+                    $className = trim((string) ($_POST['class_name'] ?? ''));
+                    $t1 = trim((string) ($_POST['teacher_1'] ?? ''));
+                    $t2 = trim((string) ($_POST['teacher_2'] ?? ''));
+                    $gradeLbl = trim((string) ($_POST['grade_label'] ?? ''));
+                    $cNotes = trim((string) ($_POST['class_notes'] ?? ''));
+                    if ($className === '') {
+                        $errors[] = 'Bitte einen Klassennamen (z. B. 9a) angeben.';
+                    } else {
+                        $cid = 'cls_' . substr(md5(mb_strtolower($className)), 0, 12);
+                        $stmt = $db->prepare(
+                            "INSERT INTO `mosaic_classes` (`id`, `class_name`, `grade_label`, `teacher_1`, `teacher_2`, `notes`, `sort_order`)
+                             VALUES (:id, :cname, :glabel, :t1, :t2, :notes, 0)
+                             ON DUPLICATE KEY UPDATE
+                               `grade_label` = VALUES(`grade_label`),
+                               `teacher_1` = VALUES(`teacher_1`),
+                               `teacher_2` = VALUES(`teacher_2`),
+                               `notes` = VALUES(`notes`)"
+                        );
+                        $stmt->execute([
+                            ':id' => $cid,
+                            ':cname' => $className,
+                            ':glabel' => $gradeLbl !== '' ? $gradeLbl : (preg_replace('/[^0-9]/', '', $className) ?? ''),
+                            ':t1' => $t1,
+                            ':t2' => $t2,
+                            ':notes' => $cNotes,
+                        ]);
+                        mosaicWriteAuditLog($db, $currentUser, 'class.save', 'class', $cid, $className . ' (' . $t1 . ' / ' . $t2 . ')');
+                        $notices[] = 'Klasse "' . $className . '" mit zuständigen Lehrkräften gespeichert.';
+                    }
+                }
+            } elseif ($action === 'delete_class') {
+                $cid = (string) ($_POST['class_id'] ?? '');
+                if (!mosaicHasPermission($db, $currentUser, 'students.edit')) {
+                    $errors[] = 'Keine Berechtigung zum Löschen von Klassen.';
+                } elseif (!isValidId($cid)) {
+                    $errors[] = 'Ungültige Klassen-ID.';
+                } else {
+                    $db->prepare("DELETE FROM `mosaic_classes` WHERE `id` = :id")->execute([':id' => $cid]);
+                    mosaicWriteAuditLog($db, $currentUser, 'class.delete', 'class', $cid, 'Klasse entfernt');
+                    $notices[] = 'Klasse entfernt.';
+                }
             } elseif ($action === 'add_student') {
-                $displayName = trim((string) ($_POST['display_name'] ?? ''));
+                $firstName = trim((string) ($_POST['first_name'] ?? ''));
+                $lastName = trim((string) ($_POST['last_name'] ?? ''));
+                $classLabel = trim((string) ($_POST['class_label'] ?? ''));
                 if (!mosaicHasPermission($db, $currentUser, 'students.create')) {
                     $errors[] = 'Keine Berechtigung zum Anlegen von Schülerprofilen.';
-                } elseif ($displayName === '') {
-                    $errors[] = 'Bitte einen Namen oder ein Kürzel für den Schülerprofil-Eintrag angeben.';
+                } elseif ($firstName === '' || $lastName === '') {
+                    $errors[] = 'Bitte Vor- und Nachnamen für den Schülerprofil-Eintrag angeben.';
                 } else {
                     $sid = 'stu_' . bin2hex(random_bytes(5));
                     $stuUser = strtolower(trim((string) ($_POST['student_username'] ?? '')));
+                    $fullName = trim($firstName . ' ' . $lastName);
+
+                    if ($classLabel !== '') {
+                        $cId = 'cls_' . substr(md5(mb_strtolower($classLabel)), 0, 12);
+                        $db->prepare(
+                            "INSERT IGNORE INTO `mosaic_classes` (`id`, `class_name`, `grade_label`, `teacher_1`, `teacher_2`, `notes`, `sort_order`)
+                             VALUES (:id, :cname, :glabel, '', '', '', 0)"
+                        )->execute([
+                            ':id' => $cId,
+                            ':cname' => $classLabel,
+                            ':glabel' => preg_replace('/[^0-9]/', '', $classLabel) ?? '',
+                        ]);
+                    }
+
                     $stmt = $db->prepare(
-                        "INSERT INTO `mosaic_students` (`id`, `username`, `display_name`, `class_label`, `group_tag`, `support_note`, `share_with_parents`, `active`)
-                         VALUES (:id, :u, :name, :cls, :grp, :note, :share_p, 1)"
+                        "INSERT INTO `mosaic_students` (`id`, `username`, `first_name`, `last_name`, `display_name`, `class_label`, `group_tag`, `support_note`, `share_with_parents`, `active`)
+                         VALUES (:id, :u, :fn, :ln, :name, :cls, :grp, :note, :share_p, 1)"
                     );
                     $stmt->execute([
                         ':id' => $sid,
                         ':u' => $stuUser !== '' ? $stuUser : null,
-                        ':name' => $displayName,
-                        ':cls' => trim((string) ($_POST['class_label'] ?? '')),
+                        ':fn' => $firstName,
+                        ':ln' => $lastName,
+                        ':name' => $fullName,
+                        ':cls' => $classLabel,
                         ':grp' => trim((string) ($_POST['group_tag'] ?? 'Offener Raum')) ?: 'Offener Raum',
                         ':note' => trim((string) ($_POST['support_note'] ?? '')),
                         ':share_p' => !empty($_POST['share_with_parents']) ? 1 : 0,
                     ]);
-                    mosaicWriteAuditLog($db, $currentUser, 'student.create', 'student', $sid, $displayName);
-                    $notices[] = 'Schülerprofil gespeichert.';
+                    mosaicWriteAuditLog($db, $currentUser, 'student.create', 'student', $sid, $fullName . ' (' . $classLabel . ')');
+                    $notices[] = 'Schülerprofil "' . $fullName . '" gespeichert.';
                 }
             } elseif ($action === 'link_parent_student') {
                 $parentUser = strtolower(trim((string) ($_POST['parent_username'] ?? '')));
@@ -387,35 +452,132 @@ if ($currentUser !== null && $_SERVER['REQUEST_METHOD'] === 'POST') {
                 } elseif ($topic === '' || !isValidIsoDate($entryDate)) {
                     $errors[] = 'Bitte ein gültiges Datum und ein Thema für den Klassenbuch-Eintrag angeben.';
                 } else {
-                    $cbId = 'cb_' . bin2hex(random_bytes(5));
-                    $attendees = array_values(array_filter(array_map(
+                    $allStudentsForMatch = $db->query(
+                        "SELECT `id`, `first_name`, `last_name`, `display_name`, `class_label`
+                         FROM `mosaic_students` WHERE `active` = 1"
+                    )->fetchAll();
+                    $byId = [];
+                    foreach ($allStudentsForMatch as $stRow) {
+                        $byId[(string) $stRow['id']] = $stRow;
+                    }
+
+                    $selectedStudentIds = [];
+                    if (!empty($_POST['selected_student_ids']) && is_array($_POST['selected_student_ids'])) {
+                        foreach ($_POST['selected_student_ids'] as $rawSid) {
+                            $sid = trim((string) $rawSid);
+                            if ($sid !== '' && isset($byId[$sid])) {
+                                $selectedStudentIds[$sid] = $sid;
+                            }
+                        }
+                    }
+
+                    $selectedClasses = [];
+                    if (!empty($_POST['selected_classes']) && is_array($_POST['selected_classes'])) {
+                        foreach ($_POST['selected_classes'] as $rawCls) {
+                            $cVal = trim((string) $rawCls);
+                            if ($cVal !== '') {
+                                $selectedClasses[$cVal] = $cVal;
+                            }
+                        }
+                    }
+
+                    $rawTokens = array_values(array_filter(array_map(
                         static fn(string $s): string => trim($s),
                         explode(',', (string) ($_POST['attendees_csv'] ?? ''))
                     ), static fn(string $s): bool => $s !== ''));
 
-                    $stmt = $db->prepare(
-                        "INSERT INTO `mosaic_classbook_entries`
-                          (`id`, `entry_date`, `slot_label`, `group_or_class`, `room_label`, `author_user`, `mood_tag`, `topic_summary`, `notes`, `follow_up`, `attendees_json`, `visible_to_students`, `visible_to_parents`)
-                         VALUES
-                          (:id, :d, :slot, :grp, :room, :auth, :mood, :topic, :notes, :follow, :att, :vis_s, :vis_p)"
-                    );
-                    $stmt->execute([
-                        ':id' => $cbId,
-                        ':d' => $entryDate,
-                        ':slot' => trim((string) ($_POST['slot_label'] ?? '1. Pause')) ?: '1. Pause',
-                        ':grp' => trim((string) ($_POST['group_or_class'] ?? 'Safe Space')) ?: 'Safe Space',
-                        ':room' => trim((string) ($_POST['room_label'] ?? 'Mosaic-Raum')) ?: 'Mosaic-Raum',
-                        ':auth' => $currentUser,
-                        ':mood' => trim((string) ($_POST['mood_tag'] ?? 'Ruhig & offen')) ?: 'Ruhig & offen',
-                        ':topic' => $topic,
-                        ':notes' => trim((string) ($_POST['notes'] ?? '')),
-                        ':follow' => trim((string) ($_POST['follow_up'] ?? '')),
-                        ':att' => json_encode($attendees, JSON_UNESCAPED_UNICODE),
-                        ':vis_s' => !empty($_POST['visible_to_students']) ? 1 : 0,
-                        ':vis_p' => !empty($_POST['visible_to_parents']) ? 1 : 0,
-                    ]);
-                    mosaicWriteAuditLog($db, $currentUser, 'classbook.create', 'classbook', $cbId, $topic);
-                    $notices[] = 'Safe-Space-Klassenbuch-Eintrag gespeichert.';
+                    $resolved = mosaicResolveStudentMentions($rawTokens, $allStudentsForMatch);
+                    foreach ($resolved['resolved_student_ids'] as $rSid) {
+                        if (isset($byId[$rSid])) {
+                            $selectedStudentIds[$rSid] = $rSid;
+                        }
+                    }
+
+                    $forceSaveDespiteAmbiguity = !empty($_POST['force_save_ambiguity']);
+
+                    if (!empty($resolved['ambiguous_groups']) && !$forceSaveDespiteAmbiguity) {
+                        $disambiguationPrompt = [
+                            'form_data' => [
+                                'entry_date' => $entryDate,
+                                'slot_label' => trim((string) ($_POST['slot_label'] ?? '1. Pause')) ?: '1. Pause',
+                                'group_or_class' => trim((string) ($_POST['group_or_class'] ?? 'Safe Space')) ?: 'Safe Space',
+                                'room_label' => trim((string) ($_POST['room_label'] ?? 'Mosaic-Raum')) ?: 'Mosaic-Raum',
+                                'mood_tag' => trim((string) ($_POST['mood_tag'] ?? 'Ruhig & offen')) ?: 'Ruhig & offen',
+                                'topic_summary' => $topic,
+                                'notes' => trim((string) ($_POST['notes'] ?? '')),
+                                'follow_up' => trim((string) ($_POST['follow_up'] ?? '')),
+                                'attendees_csv' => (string) ($_POST['attendees_csv'] ?? ''),
+                                'selected_student_ids' => array_values($selectedStudentIds),
+                                'selected_classes' => array_values($selectedClasses),
+                                'visible_to_students' => !empty($_POST['visible_to_students']) ? 1 : 0,
+                                'visible_to_parents' => !empty($_POST['visible_to_parents']) ? 1 : 0,
+                            ],
+                            'ambiguous_groups' => $resolved['ambiguous_groups'],
+                        ];
+                    } else {
+                        $attendeeLabels = [];
+                        foreach ($selectedClasses as $cLbl) {
+                            $attendeeLabels[] = 'Klasse ' . $cLbl;
+                        }
+                        foreach ($selectedStudentIds as $sid) {
+                            $stInfo = $byId[$sid];
+                            $clsPart = trim((string) ($stInfo['class_label'] ?? ''));
+                            $attendeeLabels[] = (string) $stInfo['display_name'] . ($clsPart !== '' ? ' (' . $clsPart . ')' : '');
+                        }
+                        foreach ($resolved['matched_labels'] as $mLbl) {
+                            if (!in_array($mLbl, $attendeeLabels, true)) {
+                                $attendeeLabels[] = $mLbl;
+                            }
+                        }
+
+                        $groupOrClass = trim((string) ($_POST['group_or_class'] ?? ''));
+                        if ($groupOrClass === '' || $groupOrClass === 'Safe Space') {
+                            if (!empty($selectedClasses)) {
+                                $groupOrClass = implode(', ', array_values($selectedClasses));
+                            } elseif (!empty($selectedStudentIds)) {
+                                $clsSet = [];
+                                foreach ($selectedStudentIds as $sid) {
+                                    $cL = trim((string) ($byId[$sid]['class_label'] ?? ''));
+                                    if ($cL !== '') {
+                                        $clsSet[$cL] = $cL;
+                                    }
+                                }
+                                if (!empty($clsSet)) {
+                                    $groupOrClass = implode(', ', array_keys($clsSet));
+                                } else {
+                                    $groupOrClass = 'Safe Space';
+                                }
+                            } else {
+                                $groupOrClass = 'Safe Space';
+                            }
+                        }
+
+                        $cbId = 'cb_' . bin2hex(random_bytes(5));
+                        $stmt = $db->prepare(
+                            "INSERT INTO `mosaic_classbook_entries`
+                              (`id`, `entry_date`, `slot_label`, `group_or_class`, `room_label`, `author_user`, `mood_tag`, `topic_summary`, `notes`, `follow_up`, `attendees_json`, `student_ids_json`, `visible_to_students`, `visible_to_parents`)
+                             VALUES
+                              (:id, :d, :slot, :grp, :room, :auth, :mood, :topic, :notes, :follow, :att, :sids, :vis_s, :vis_p)"
+                        );
+                        $stmt->execute([
+                            ':id' => $cbId,
+                            ':d' => $entryDate,
+                            ':slot' => trim((string) ($_POST['slot_label'] ?? '1. Pause')) ?: '1. Pause',
+                            ':grp' => $groupOrClass,
+                            ':room' => trim((string) ($_POST['room_label'] ?? 'Mosaic-Raum')) ?: 'Mosaic-Raum',
+                            ':auth' => $currentUser,
+                            ':mood' => trim((string) ($_POST['mood_tag'] ?? 'Ruhig & offen')) ?: 'Ruhig & offen',
+                            ':topic' => $topic,
+                            ':notes' => trim((string) ($_POST['notes'] ?? '')),
+                            ':follow' => trim((string) ($_POST['follow_up'] ?? '')),
+                            ':att' => json_encode(array_values(array_unique($attendeeLabels)), JSON_UNESCAPED_UNICODE),
+                            ':sids' => json_encode(array_values($selectedStudentIds), JSON_UNESCAPED_UNICODE),
+                            ':vis_s' => !empty($_POST['visible_to_students']) ? 1 : 0,
+                            ':vis_p' => !empty($_POST['visible_to_parents']) ? 1 : 0,
+                        ]);
+                        mosaicWriteAuditLog($db, $currentUser, 'classbook.create', 'classbook', $cbId, $topic);
+                        $notices[] = 'Safe-Space-Klassenbuch-Eintrag gespeichert & zugeordnet.';
+                    }
                 }
             } elseif ($action === 'delete_classbook') {
                 $cbDel = (string) ($_POST['entry_id'] ?? '');
@@ -692,7 +854,13 @@ $announcement = getMeta('announcement', [
 $events = $db->query("SELECT * FROM `mosaic_events` ORDER BY `event_date` ASC, `start_time` ASC")->fetchAll();
 $blocks = $db->query("SELECT * FROM `mosaic_blocks` ORDER BY `sort_order` ASC, `id` ASC")->fetchAll();
 $duties = $db->query("SELECT * FROM `mosaic_break_duty` ORDER BY `duty_date` DESC, `break_slot` ASC, `person_name` ASC")->fetchAll();
-$students = $db->query("SELECT * FROM `mosaic_students` ORDER BY `class_label` ASC, `display_name` ASC")->fetchAll();
+$classes = $db->query("SELECT * FROM `mosaic_classes` ORDER BY `sort_order` ASC, `class_name` ASC")->fetchAll();
+$students = $db->query("SELECT * FROM `mosaic_students` ORDER BY `class_label` ASC, `last_name` ASC, `first_name` ASC, `display_name` ASC")->fetchAll();
+$studentsByClass = [];
+foreach ($students as $st) {
+    $cKey = trim((string) ($st['class_label'] ?? '')) ?: 'Ohne Klasse';
+    $studentsByClass[$cKey][] = $st;
+}
 $parentLinks = $db->query(
     "SELECT ps.*, s.display_name, s.class_label
      FROM `mosaic_parent_students` ps
@@ -734,13 +902,29 @@ if (!empty($_GET['edit_event'])) {
         }
     }
 }
+
+$cbForm = $disambiguationPrompt['form_data'] ?? [
+    'entry_date' => date('Y-m-d'),
+    'slot_label' => '1. Pause',
+    'group_or_class' => 'Safe Space',
+    'room_label' => 'Mosaic-Raum',
+    'mood_tag' => 'Ruhig & offen',
+    'topic_summary' => '',
+    'notes' => '',
+    'follow_up' => '',
+    'attendees_csv' => '',
+    'selected_student_ids' => [],
+    'selected_classes' => [],
+    'visible_to_students' => 1,
+    'visible_to_parents' => 0,
+];
 ?>
 <!doctype html>
 <html lang="de">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Mosaic Studio – Baukasten, Schüler, Klassenbuch &amp; Monitore</title>
+  <title>Mosaic Studio – Klassen, Schüler, Klassenbuch &amp; Baukasten</title>
   <link rel="stylesheet" href="assets/style.css">
   <style>
     :root {
@@ -807,6 +991,43 @@ if (!empty($_GET['edit_event'])) {
     .btn-sm { padding: 6px 11px; font-size: 0.84rem; border-radius: 9px; }
     .btn-danger { background: #fff1f2; color: #9f1239; border-color: #fecdd3; }
     .user-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; padding: 12px 14px; border: 1px solid var(--mosaic-line); border-radius: 12px; background: #fff; margin-bottom: 10px; min-width: 0; overflow-wrap: anywhere; }
+    .picker-box {
+      border: 1px solid var(--mosaic-line);
+      border-radius: 12px;
+      padding: 12px;
+      background: #fcf9fb;
+      max-height: 220px;
+      overflow-y: auto;
+    }
+    .picker-item {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 5px 4px;
+      font-size: 0.9rem;
+      cursor: pointer;
+    }
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: 60;
+      background: rgba(24, 10, 28, 0.65);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+    }
+    .modal-card {
+      background: #fff;
+      color: var(--mosaic-ink);
+      border-radius: 20px;
+      max-width: 580px;
+      width: 100%;
+      max-height: 88dvh;
+      overflow-y: auto;
+      padding: 22px;
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.35);
+    }
   </style>
 </head>
 <body>
@@ -864,7 +1085,7 @@ if (!empty($_GET['edit_event'])) {
           'overview' => 'Übersicht',
           'calendar' => 'Kalender',
           'teachers' => 'Pausenplan',
-          'students' => 'Schüler & Eltern',
+          'students' => 'Klassen & Schüler',
           'classbook' => 'Klassenbuch',
           'monitors' => 'Monitor-Board',
           'announcement' => 'Ankündigung',
@@ -882,21 +1103,21 @@ if (!empty($_GET['edit_event'])) {
     <?php if ($activeTab === 'overview'): ?>
       <div class="grid-3">
         <div class="surface">
-          <div style="color:var(--mosaic-muted); font-size:0.88rem;">Termine im Kalender</div>
-          <div style="font-size:2rem; font-weight:800; color:var(--mosaic-wine);"><?= count($events) ?></div>
+          <div style="color:var(--mosaic-muted); font-size:0.88rem;">Klassen / Schülerprofile</div>
+          <div style="font-size:2rem; font-weight:800; color:var(--mosaic-wine);"><?= count($classes) ?> / <?= count($students) ?></div>
         </div>
         <div class="surface">
           <div style="color:var(--mosaic-muted); font-size:0.88rem;">Offene Aufgaben / Anfragen</div>
           <div style="font-size:2rem; font-weight:800; color:var(--mosaic-wine);"><?= $openTasksCount ?> / <?= $openSupportCount ?></div>
         </div>
         <div class="surface">
-          <div style="color:var(--mosaic-muted); font-size:0.88rem;">Schüler / Klassenbuch</div>
-          <div style="font-size:2rem; font-weight:800; color:var(--mosaic-wine);"><?= count($students) ?> / <?= count($classbook) ?></div>
+          <div style="color:var(--mosaic-muted); font-size:0.88rem;">Termine / Klassenbuch</div>
+          <div style="font-size:2rem; font-weight:800; color:var(--mosaic-wine);"><?= count($events) ?> / <?= count($classbook) ?></div>
         </div>
       </div>
 
       <div class="surface" style="margin-top:18px;">
-        <h2 style="margin:0 0 8px; font-size:1.15rem; color:var(--mosaic-plum);">Weitere Arbeitsbereiche (Schema v4)</h2>
+        <h2 style="margin:0 0 8px; font-size:1.15rem; color:var(--mosaic-plum);">Weitere Arbeitsbereiche (Schema v5)</h2>
         <p style="margin:0 0 12px; color:var(--mosaic-muted); font-size:0.92rem;">
           Aufgaben, interne Nachrichten, Ressourcen, Räume sowie vertrauliche Gesprächsanfragen pflegst du im <strong>Mosaic Hub</strong>, Kennzahlen und Audit-Protokolle unter <strong>Kennzahlen &amp; A11y</strong>.
         </p>
@@ -910,20 +1131,66 @@ if (!empty($_GET['edit_event'])) {
     <?php elseif ($activeTab === 'students'): ?>
       <div class="grid-2">
         <div class="surface">
-          <h2 style="margin:0 0 12px; font-size:1.2rem; color:var(--mosaic-plum);">Schülerprofil anlegen</h2>
+          <h2 style="margin:0 0 12px; font-size:1.2rem; color:var(--mosaic-plum);">1. Klasse anlegen (mit 2 zuständigen Lehrkräften)</h2>
+          <form method="post">
+            <input type="hidden" name="csrf_token" value="<?= h(csrfToken()) ?>">
+            <input type="hidden" name="tab" value="students">
+            <input type="hidden" name="action" value="save_class">
+
+            <div class="grid-2">
+              <div class="field">
+                <label for="class_name">Klassenname *</label>
+                <input id="class_name" name="class_name" type="text" required placeholder="z. B. 9a">
+              </div>
+              <div class="field">
+                <label for="grade_label">Jahrgang (optional)</label>
+                <input id="grade_label" name="grade_label" type="text" placeholder="z. B. 9">
+              </div>
+            </div>
+            <div class="grid-2">
+              <div class="field">
+                <label for="teacher_1">1. zuständige Lehrkraft</label>
+                <input id="teacher_1" name="teacher_1" type="text" placeholder="z. B. Frau Schneider">
+              </div>
+              <div class="field">
+                <label for="teacher_2">2. zuständige Lehrkraft</label>
+                <input id="teacher_2" name="teacher_2" type="text" placeholder="z. B. Herr Becker">
+              </div>
+            </div>
+            <div class="field">
+              <label for="class_notes">Hinweise zur Klasse (optional)</label>
+              <input id="class_notes" name="class_notes" type="text" placeholder="z. B. Klassenraum / Besonderheiten">
+            </div>
+            <button class="btn" style="background:var(--mosaic-wine); color:#fff;" type="submit">Klasse speichern</button>
+          </form>
+
+          <hr style="border:none; border-top:1px solid var(--mosaic-line); margin:22px 0;">
+
+          <h2 style="margin:0 0 12px; font-size:1.2rem; color:var(--mosaic-plum);">2. Schüler*in mit Vor- &amp; Nachnamen anlegen</h2>
           <form method="post">
             <input type="hidden" name="csrf_token" value="<?= h(csrfToken()) ?>">
             <input type="hidden" name="tab" value="students">
             <input type="hidden" name="action" value="add_student">
 
-            <div class="field">
-              <label for="display_name">Name / Kürzel *</label>
-              <input id="display_name" name="display_name" type="text" required placeholder="z. B. Leonie K.">
+            <div class="grid-2">
+              <div class="field">
+                <label for="first_name">Vorname *</label>
+                <input id="first_name" name="first_name" type="text" required placeholder="z. B. Felix">
+              </div>
+              <div class="field">
+                <label for="last_name">Nachname *</label>
+                <input id="last_name" name="last_name" type="text" required placeholder="z. B. Greis">
+              </div>
             </div>
             <div class="grid-2">
               <div class="field">
-                <label for="class_label">Klasse / Jahrgang</label>
-                <input id="class_label" name="class_label" type="text" placeholder="z. B. 7b">
+                <label for="class_label">Klasse *</label>
+                <select id="class_label" name="class_label" required>
+                  <option value="">Klasse wählen…</option>
+                  <?php foreach ($classes as $cl): ?>
+                    <option value="<?= h((string) $cl['class_name']) ?>"><?= h((string) $cl['class_name']) ?></option>
+                  <?php endforeach; ?>
+                </select>
               </div>
               <div class="field">
                 <label for="group_tag">Safe-Space-Gruppe</label>
@@ -947,7 +1214,7 @@ if (!empty($_GET['edit_event'])) {
             <button class="btn" style="background:var(--mosaic-wine); color:#fff;" type="submit">Schülerprofil speichern</button>
           </form>
 
-          <hr style="border:none; border-top:1px solid var(--mosaic-line); margin:20px 0;">
+          <hr style="border:none; border-top:1px solid var(--mosaic-line); margin:22px 0;">
 
           <h2 style="margin:0 0 12px; font-size:1.15rem; color:var(--mosaic-plum);">Eltern mit Schüler verknüpfen</h2>
           <form method="post">
@@ -957,7 +1224,7 @@ if (!empty($_GET['edit_event'])) {
 
             <div class="field">
               <label for="parent_username">Eltern-Benutzername *</label>
-              <input id="parent_username" name="parent_username" type="text" required placeholder="z. B. eltern_weber">
+              <input id="parent_username" name="parent_username" type="text" required placeholder="z. B. eltern_greis">
             </div>
             <div class="field">
               <label for="student_id">Schülerprofil *</label>
@@ -979,31 +1246,63 @@ if (!empty($_GET['edit_event'])) {
         </div>
 
         <div class="surface">
-          <h2 style="margin:0 0 12px; font-size:1.2rem; color:var(--mosaic-plum);">Schülerprofile &amp; Zuordnungen</h2>
-          <?php if (empty($students)): ?>
-            <p style="margin:0 0 16px; color:var(--mosaic-muted);">Noch keine Schülerprofile angelegt.</p>
+          <h2 style="margin:0 0 12px; font-size:1.2rem; color:var(--mosaic-plum);">Angelegte Klassen (mit 2 Lehrkräften)</h2>
+          <?php if (empty($classes)): ?>
+            <p style="margin:0 0 16px; color:var(--mosaic-muted);">Noch keine Klassen angelegt.</p>
           <?php else: ?>
-            <?php foreach ($students as $st): ?>
+            <?php foreach ($classes as $cl): ?>
               <div class="user-row">
                 <div>
-                  <strong><?= h((string) $st['display_name']) ?></strong>
-                  <span class="tag" style="margin-left:6px;"><?= h((string) $st['group_tag']) ?></span>
-                  <div style="font-size:0.84rem; color:var(--mosaic-muted);">
-                    Klasse: <?= h((string) $st['class_label']) ?>
-                    <?= (string) ($st['username'] ?? '') !== '' ? ' · Account: ' . h((string) $st['username']) : '' ?>
-                    · Eltern-Freigabe: <?= (int) $st['share_with_parents'] === 1 ? 'Ja' : 'Nein' ?>
-                  </div>
-                  <?php if ((string) $st['support_note'] !== ''): ?>
-                    <div style="font-size:0.88rem; margin-top:4px;"><?= h((string) $st['support_note']) ?></div>
+                  <span class="tag">Klasse <?= h((string) $cl['class_name']) ?></span>
+                  <strong style="margin-left:6px;">
+                    <?= h((string) ($cl['teacher_1'] !== '' ? $cl['teacher_1'] : 'Lehrkraft 1 offen')) ?>
+                    &amp;
+                    <?= h((string) ($cl['teacher_2'] !== '' ? $cl['teacher_2'] : 'Lehrkraft 2 offen')) ?>
+                  </strong>
+                  <?php if ((string) $cl['notes'] !== ''): ?>
+                    <div style="font-size:0.84rem; color:var(--mosaic-muted); margin-top:3px;"><?= h((string) $cl['notes']) ?></div>
                   <?php endif; ?>
                 </div>
-                <form method="post" onsubmit="return confirm('Schülerprofil löschen?');">
+                <form method="post" onsubmit="return confirm('Klasse wirklich entfernen?');">
                   <input type="hidden" name="csrf_token" value="<?= h(csrfToken()) ?>">
                   <input type="hidden" name="tab" value="students">
-                  <input type="hidden" name="action" value="delete_student">
-                  <input type="hidden" name="student_id" value="<?= h((string) $st['id']) ?>">
+                  <input type="hidden" name="action" value="delete_class">
+                  <input type="hidden" name="class_id" value="<?= h((string) $cl['id']) ?>">
                   <button class="btn btn-sm btn-danger" type="submit">Löschen</button>
                 </form>
+              </div>
+            <?php endforeach; ?>
+          <?php endif; ?>
+
+          <h2 style="margin:20px 0 12px; font-size:1.2rem; color:var(--mosaic-plum);">Schüler*innen nach Klassen gruppiert</h2>
+          <?php if (empty($studentsByClass)): ?>
+            <p style="margin:0 0 16px; color:var(--mosaic-muted);">Noch keine Schülerprofile angelegt.</p>
+          <?php else: ?>
+            <?php foreach ($studentsByClass as $grpClass => $grpStudents): ?>
+              <div style="margin-bottom:16px;">
+                <div style="font-weight:700; color:var(--mosaic-wine); margin-bottom:6px;">
+                  Klasse <?= h($grpClass) ?> (<?= count($grpStudents) ?>)
+                </div>
+                <?php foreach ($grpStudents as $st): ?>
+                  <div class="user-row">
+                    <div>
+                      <strong><?= h((string) $st['display_name']) ?></strong>
+                      <span class="tag" style="margin-left:6px;"><?= h((string) $st['group_tag']) ?></span>
+                      <div style="font-size:0.84rem; color:var(--mosaic-muted);">
+                        Klasse: <?= h((string) $st['class_label']) ?>
+                        <?= (string) ($st['username'] ?? '') !== '' ? ' · Account: ' . h((string) $st['username']) : '' ?>
+                        · Eltern-Freigabe: <?= (int) $st['share_with_parents'] === 1 ? 'Ja' : 'Nein' ?>
+                      </div>
+                    </div>
+                    <form method="post" onsubmit="return confirm('Schülerprofil löschen?');">
+                      <input type="hidden" name="csrf_token" value="<?= h(csrfToken()) ?>">
+                      <input type="hidden" name="tab" value="students">
+                      <input type="hidden" name="action" value="delete_student">
+                      <input type="hidden" name="student_id" value="<?= h((string) $st['id']) ?>">
+                      <button class="btn btn-sm btn-danger" type="submit">Löschen</button>
+                    </form>
+                  </div>
+                <?php endforeach; ?>
               </div>
             <?php endforeach; ?>
           <?php endif; ?>
@@ -1031,7 +1330,7 @@ if (!empty($_GET['edit_event'])) {
 
     <?php elseif ($activeTab === 'classbook'): ?>
       <div class="surface" style="margin-bottom:18px;">
-        <h2 style="margin:0 0 12px; font-size:1.2rem; color:var(--mosaic-plum);">Safe-Space-Klassenbuch – Neuer Eintrag</h2>
+        <h2 style="margin:0 0 12px; font-size:1.2rem; color:var(--mosaic-plum);">Safe-Space-Klassenbuch – Neuer Eintrag &amp; Zuordnung</h2>
         <form method="post">
           <input type="hidden" name="csrf_token" value="<?= h(csrfToken()) ?>">
           <input type="hidden" name="tab" value="classbook">
@@ -1040,56 +1339,101 @@ if (!empty($_GET['edit_event'])) {
           <div class="grid-3">
             <div class="field">
               <label for="cb_date">Datum *</label>
-              <input id="cb_date" name="entry_date" type="date" required value="<?= h(date('Y-m-d')) ?>">
+              <input id="cb_date" name="entry_date" type="date" required value="<?= h((string) $cbForm['entry_date']) ?>">
             </div>
             <div class="field">
               <label for="cb_slot">Pause / Zeitfenster</label>
-              <input id="cb_slot" name="slot_label" type="text" value="1. Pause">
+              <input id="cb_slot" name="slot_label" type="text" value="<?= h((string) $cbForm['slot_label']) ?>">
             </div>
             <div class="field">
               <label for="cb_grp">Gruppe / Klasse</label>
-              <input id="cb_grp" name="group_or_class" type="text" value="Safe Space">
+              <input id="cb_grp" name="group_or_class" type="text" value="<?= h((string) $cbForm['group_or_class']) ?>">
             </div>
           </div>
+
+          <div class="grid-2">
+            <div class="field">
+              <label>Direkte Klassen-Auswahl (optional)</label>
+              <div class="picker-box">
+                <?php if (empty($classes)): ?>
+                  <span style="font-size:0.86rem; color:var(--mosaic-muted);">Noch keine Klassen angelegt.</span>
+                <?php else: ?>
+                  <?php foreach ($classes as $cl):
+                      $cName = (string) $cl['class_name'];
+                      $checkedC = in_array($cName, $cbForm['selected_classes'] ?? [], true);
+                  ?>
+                    <label class="picker-item">
+                      <input type="checkbox" name="selected_classes[]" value="<?= h($cName) ?>" <?= $checkedC ? 'checked' : '' ?>>
+                      <span>Klasse <?= h($cName) ?></span>
+                    </label>
+                  <?php endforeach; ?>
+                <?php endif; ?>
+              </div>
+            </div>
+
+            <div class="field">
+              <label>Direkte Schüler-Auswahl nach Klassen (optional)</label>
+              <div class="picker-box">
+                <?php if (empty($studentsByClass)): ?>
+                  <span style="font-size:0.86rem; color:var(--mosaic-muted);">Noch keine Schüler*innen angelegt.</span>
+                <?php else: ?>
+                  <?php foreach ($studentsByClass as $grpClass => $grpStudents): ?>
+                    <div style="font-size:0.78rem; font-weight:700; color:var(--mosaic-wine); margin-top:6px;">Klasse <?= h($grpClass) ?></div>
+                    <?php foreach ($grpStudents as $st):
+                        $sid = (string) $st['id'];
+                        $checkedS = in_array($sid, $cbForm['selected_student_ids'] ?? [], true);
+                    ?>
+                      <label class="picker-item">
+                        <input type="checkbox" name="selected_student_ids[]" value="<?= h($sid) ?>" <?= $checkedS ? 'checked' : '' ?>>
+                        <span><?= h((string) $st['display_name']) ?></span>
+                      </label>
+                    <?php endforeach; ?>
+                  <?php endforeach; ?>
+                <?php endif; ?>
+              </div>
+            </div>
+          </div>
+
           <div class="grid-3">
             <div class="field">
               <label for="cb_room">Raum</label>
-              <input id="cb_room" name="room_label" type="text" value="Mosaic-Raum">
+              <input id="cb_room" name="room_label" type="text" value="<?= h((string) $cbForm['room_label']) ?>">
             </div>
             <div class="field">
               <label for="cb_mood">Stimmung / Atmosphäre</label>
-              <input id="cb_mood" name="mood_tag" type="text" value="Ruhig &amp; offen">
+              <input id="cb_mood" name="mood_tag" type="text" value="<?= h((string) $cbForm['mood_tag']) ?>">
             </div>
             <div class="field">
-              <label for="cb_att">Teilnehmende / Kürzel (kommagetrennt)</label>
-              <input id="cb_att" name="attendees_csv" type="text" placeholder="z. B. Leonie K., 7b-Runde">
+              <label for="cb_att">Namen/Kürzel (z. B. felix, felix g, Felix Greis)</label>
+              <input id="cb_att" name="attendees_csv" type="text" value="<?= h((string) $cbForm['attendees_csv']) ?>" placeholder="z. B. felix g oder Felix Greis">
             </div>
           </div>
+
           <div class="field">
             <label for="cb_topic">Thema / Anlass *</label>
-            <input id="cb_topic" name="topic_summary" type="text" required placeholder="z. B. Offener Austausch &amp; Wünsche">
+            <input id="cb_topic" name="topic_summary" type="text" required value="<?= h((string) $cbForm['topic_summary']) ?>" placeholder="z. B. Offener Austausch &amp; Wünsche">
           </div>
           <div class="grid-2">
             <div class="field">
               <label for="cb_notes">Notizen / Verlauf</label>
-              <textarea id="cb_notes" name="notes" rows="2"></textarea>
+              <textarea id="cb_notes" name="notes" rows="2"><?= h((string) $cbForm['notes']) ?></textarea>
             </div>
             <div class="field">
               <label for="cb_follow">Nachfasspunkt</label>
-              <textarea id="cb_follow" name="follow_up" rows="2"></textarea>
+              <textarea id="cb_follow" name="follow_up" rows="2"><?= h((string) $cbForm['follow_up']) ?></textarea>
             </div>
           </div>
           <div style="display:flex; gap:18px; flex-wrap:wrap; margin-bottom:14px;">
             <label style="display:inline-flex; align-items:center; gap:6px; font-weight:600; font-size:0.9rem;">
-              <input type="checkbox" name="visible_to_students" checked>
+              <input type="checkbox" name="visible_to_students" <?= !empty($cbForm['visible_to_students']) ? 'checked' : '' ?>>
               Für Schüler sichtbar
             </label>
             <label style="display:inline-flex; align-items:center; gap:6px; font-weight:600; font-size:0.9rem;">
-              <input type="checkbox" name="visible_to_parents">
+              <input type="checkbox" name="visible_to_parents" <?= !empty($cbForm['visible_to_parents']) ? 'checked' : '' ?>>
               Für Eltern sichtbar
             </label>
           </div>
-          <button class="btn" style="background:var(--mosaic-wine); color:#fff;" type="submit">Eintrag speichern</button>
+          <button class="btn" style="background:var(--mosaic-wine); color:#fff;" type="submit">Eintrag speichern &amp; zuordnen</button>
         </form>
       </div>
 
@@ -1112,7 +1456,7 @@ if (!empty($_GET['edit_event'])) {
                   · Eltern: <?= (int) $cb['visible_to_parents'] === 1 ? 'Ja' : 'Nein' ?>
                 </div>
                 <?php if (is_array($attList) && !empty($attList)): ?>
-                  <div style="font-size:0.85rem; color:var(--mosaic-muted); margin-top:4px;">Teilnahme: <?= h(implode(', ', array_map('strval', $attList))) ?></div>
+                  <div style="font-size:0.85rem; color:var(--mosaic-muted); margin-top:4px;">Zugeordnet: <?= h(implode(', ', array_map('strval', $attList))) ?></div>
                 <?php endif; ?>
                 <?php if ((string) $cb['notes'] !== ''): ?>
                   <div style="font-size:0.9rem; margin-top:6px;"><?= nl2br(h((string) $cb['notes'])) ?></div>
@@ -1311,7 +1655,7 @@ if (!empty($_GET['edit_event'])) {
         <div class="surface">
           <h2 style="margin:0 0 12px; font-size:1.2rem; color:var(--mosaic-plum);">Backup &amp; Export</h2>
           <p style="color:var(--mosaic-muted); font-size:0.92rem;">
-            Lade einen JSON-Snapshot aller Termine, Pausen-Einträge, Schülerprofile, Klassenbuch-Einträge, Folien, Blöcke, Aufgaben, Ressourcen, Räume und Einstellungen herunter. Für vollständige SQL-Dumps inkl. Passwort-Hashes nutze zusätzlich das Server-Backup-Skript unter <code>/var/backups/mosaic/</code>.
+            Lade einen JSON-Snapshot aller Klassen, Termine, Pausen-Einträge, Schülerprofile, Klassenbuch-Einträge, Folien, Blöcke, Aufgaben, Ressourcen, Räume und Einstellungen herunter.
           </p>
           <a class="btn" style="background:var(--mosaic-wine); color:#fff;" href="admin.php?export=json">JSON-Snapshot herunterladen</a>
         </div>
@@ -1752,6 +2096,68 @@ if (!empty($_GET['edit_event'])) {
         </div>
       <?php endif; ?>
     <?php endif; ?>
+  <?php endif; ?>
+
+  <?php if ($disambiguationPrompt !== null && $currentUser !== null):
+      $f = $disambiguationPrompt['form_data'];
+  ?>
+    <div class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="disambigTitle">
+      <div class="modal-card">
+        <span class="tag">Mehrere Treffer gefunden</span>
+        <h2 id="disambigTitle" style="margin:10px 0 6px; font-size:1.25rem; color:var(--mosaic-plum);">Bitte Schüler*in auswählen</h2>
+        <p style="margin:0 0 14px; font-size:0.9rem; color:var(--mosaic-muted);">
+          Für mindestens einen eingetragenen Namen gibt es mehrere passende Schüler*innen. Wähle aus, wer gemeint ist:
+        </p>
+
+        <form method="post">
+          <input type="hidden" name="csrf_token" value="<?= h(csrfToken()) ?>">
+          <input type="hidden" name="tab" value="classbook">
+          <input type="hidden" name="action" value="add_classbook">
+          <input type="hidden" name="force_save_ambiguity" value="1">
+          <input type="hidden" name="entry_date" value="<?= h((string) $f['entry_date']) ?>">
+          <input type="hidden" name="slot_label" value="<?= h((string) $f['slot_label']) ?>">
+          <input type="hidden" name="group_or_class" value="<?= h((string) $f['group_or_class']) ?>">
+          <input type="hidden" name="room_label" value="<?= h((string) $f['room_label']) ?>">
+          <input type="hidden" name="mood_tag" value="<?= h((string) $f['mood_tag']) ?>">
+          <input type="hidden" name="topic_summary" value="<?= h((string) $f['topic_summary']) ?>">
+          <input type="hidden" name="notes" value="<?= h((string) $f['notes']) ?>">
+          <input type="hidden" name="follow_up" value="<?= h((string) $f['follow_up']) ?>">
+          <input type="hidden" name="attendees_csv" value="<?= h((string) $f['attendees_csv']) ?>">
+          <?php if (!empty($f['visible_to_students'])): ?>
+            <input type="hidden" name="visible_to_students" value="1">
+          <?php endif; ?>
+          <?php if (!empty($f['visible_to_parents'])): ?>
+            <input type="hidden" name="visible_to_parents" value="1">
+          <?php endif; ?>
+          <?php foreach (($f['selected_classes'] ?? []) as $sc): ?>
+            <input type="hidden" name="selected_classes[]" value="<?= h((string) $sc) ?>">
+          <?php endforeach; ?>
+          <?php foreach (($f['selected_student_ids'] ?? []) as $ssid): ?>
+            <input type="hidden" name="selected_student_ids[]" value="<?= h((string) $ssid) ?>">
+          <?php endforeach; ?>
+
+          <?php foreach ($disambiguationPrompt['ambiguous_groups'] as $grp): ?>
+            <div style="border:1px solid var(--mosaic-line); border-radius:12px; padding:12px; margin-bottom:12px; background:#fcf9fb;">
+              <div style="font-weight:700; margin-bottom:8px;">Eingabe: „<?= h((string) $grp['query']) ?>“</div>
+              <?php foreach (($grp['candidates'] ?? []) as $cand): ?>
+                <label class="picker-item">
+                  <input type="checkbox" name="selected_student_ids[]" value="<?= h((string) $cand['id']) ?>" checked>
+                  <span>
+                    <strong><?= h((string) $cand['display_name']) ?></strong>
+                    <?= (string) ($cand['class_label'] ?? '') !== '' ? ' · Klasse ' . h((string) $cand['class_label']) : '' ?>
+                  </span>
+                </label>
+              <?php endforeach; ?>
+            </div>
+          <?php endforeach; ?>
+
+          <div style="display:flex; gap:10px; justify-content:flex-end; flex-wrap:wrap;">
+            <a class="btn btn-sm" style="border:1px solid var(--mosaic-line);" href="?tab=classbook">Abbrechen</a>
+            <button class="btn btn-sm" style="background:var(--mosaic-wine); color:#fff;" type="submit">Auswahl übernehmen &amp; speichern</button>
+          </div>
+        </form>
+      </div>
+    </div>
   <?php endif; ?>
 </main>
 </body>
