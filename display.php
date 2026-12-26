@@ -92,6 +92,14 @@ $announcement = array_merge([
     'text' => '',
 ], $metaMap['announcement'] ?? []);
 
+$hasAnnouncement = !empty($announcement['enabled']) && (trim((string) $announcement['title']) !== '' || trim((string) $announcement['text']) !== '');
+$tickerText = '';
+if ($hasAnnouncement) {
+    $tTitle = trim((string) $announcement['title']);
+    $tBody = preg_replace('/\s+/', ' ', trim((string) $announcement['text'])) ?? '';
+    $tickerText = ($tTitle !== '' ? $tTitle . ': ' : '') . $tBody;
+}
+
 $audience = strtolower((string) ($_GET['audience'] ?? 'all'));
 if (!in_array($audience, ['all', 'public', 'teachers'], true)) {
     $audience = 'all';
@@ -101,6 +109,9 @@ $layout = strtolower((string) ($_GET['layout'] ?? 'split'));
 if (!in_array($layout, ['split', 'grid'], true)) {
     $layout = 'split';
 }
+
+$autoRotateParam = $_GET['autorotate'] ?? null;
+$initialAutoRotate = $autoRotateParam === null ? null : ($autoRotateParam !== '0' && strtolower((string) $autoRotateParam) !== 'false');
 
 $sql = "SELECT * FROM `mosaic_slides` WHERE `visible` = 1";
 $params = [];
@@ -376,10 +387,61 @@ foreach ($slides as $sl) {
       }
     }
     .kiosk-footer {
-      background: rgba(24, 13, 31, 0.92);
-      border-top: 1px solid rgba(255,255,255,0.14);
-      padding: 12px 0;
-      font-size: 0.9rem;
+      background: #0c0610;
+      border-top: 2px solid rgba(255,255,255,0.16);
+      padding: 0;
+      font-size: 0.95rem;
+    }
+    .kiosk-ticker-bar {
+      display: flex;
+      align-items: stretch;
+      min-height: 48px;
+      overflow: hidden;
+      background: #142240;
+      border-top: 1px solid rgba(255,255,255,0.18);
+    }
+    .kiosk-ticker-bar--warning { background: #3b2a00; }
+    .kiosk-ticker-bar--urgent { background: #5a0e1d; }
+    .kiosk-ticker-label {
+      flex-shrink: 0;
+      display: inline-flex;
+      align-items: center;
+      padding: 0 16px;
+      font-weight: 800;
+      font-size: 0.82rem;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      background: rgba(0, 0, 0, 0.35);
+      color: #ffde59;
+      border-right: 1px solid rgba(255,255,255,0.2);
+      z-index: 2;
+    }
+    .kiosk-ticker-viewport {
+      flex: 1;
+      overflow: hidden;
+      display: flex;
+      align-items: center;
+      white-space: nowrap;
+    }
+    .kiosk-ticker-track {
+      display: inline-flex;
+      align-items: center;
+      gap: 48px;
+      padding-left: 100%;
+      font-size: 1.08rem;
+      font-weight: 600;
+      color: #ffffff;
+      animation: dbTickerScroll 24s linear infinite;
+    }
+    .kiosk-ticker-bar:hover .kiosk-ticker-track {
+      animation-play-state: paused;
+    }
+    @keyframes dbTickerScroll {
+      0% { transform: translateX(0); }
+      100% { transform: translateX(-100%); }
+    }
+    .kiosk-footer-meta {
+      padding: 10px 0;
     }
     .chip-link {
       color: #fff;
@@ -396,10 +458,27 @@ foreach ($slides as $sl) {
       color: var(--mosaic-plum);
       font-weight: 700;
     }
+    .slide-nav-btn {
+      background: rgba(255,255,255,0.1);
+      color: #fff;
+      border: 1px solid rgba(255,255,255,0.26);
+      border-radius: 8px;
+      padding: 4px 10px;
+      font-size: 0.84rem;
+      cursor: pointer;
+    }
+    .slide-nav-btn:hover {
+      background: rgba(255,255,255,0.2);
+    }
     @media (prefers-reduced-motion: reduce) {
       .kiosk-orb,
       .slide-stage.is-animating {
         animation: none !important;
+      }
+      .kiosk-ticker-track {
+        animation: none !important;
+        padding-left: 16px;
+        white-space: normal;
       }
     }
   </style>
@@ -441,7 +520,7 @@ foreach ($slides as $sl) {
       <a class="chip-link <?= $audience === 'public' ? 'is-active' : '' ?>" href="?audience=public&amp;layout=<?= dh($layout) ?>">Öffentlich</a>
       <a class="chip-link <?= $audience === 'teachers' ? 'is-active' : '' ?>" href="?audience=teachers&amp;layout=<?= dh($layout) ?>">Lehrer</a>
       <?php if ($layout === 'split'): ?>
-        <button id="togglePauseBtn" class="chip-link" style="background:transparent; cursor:pointer;" type="button">Pause</button>
+        <button id="toggleAutoRotateBtn" class="chip-link" style="background:transparent; cursor:pointer;" type="button">Auto-Rotation: An</button>
       <?php endif; ?>
       <div class="kiosk-datetime" aria-live="off">
         <strong id="kioskClock" class="kiosk-clock-sec"><?= dh($initialClockSec) ?></strong>
@@ -497,9 +576,15 @@ foreach ($slides as $sl) {
         </p>
       </div>
       <div>
-        <div style="display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap; margin-top:20px; font-size:0.85rem; opacity:0.78;">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap; margin-top:20px; font-size:0.85rem; opacity:0.82;">
           <span id="slideCounter">Folie 1 von <?= count($slidesPayload) ?></span>
-          <span id="slideStatus">Automatische Rotation aktiv</span>
+          <div style="display:flex; align-items:center; gap:8px;">
+            <?php if (count($slidesPayload) > 1): ?>
+              <button id="prevSlideBtn" class="slide-nav-btn" type="button" aria-label="Vorherige Folie">← Zurück</button>
+              <button id="nextSlideBtn" class="slide-nav-btn" type="button" aria-label="Nächste Folie">Weiter →</button>
+            <?php endif; ?>
+            <span id="slideStatus">Automatische Rotation aktiv</span>
+          </div>
         </div>
         <div class="kiosk-progress" aria-hidden="true">
           <div id="kioskProgressBar" class="kiosk-progress-bar"></div>
@@ -530,12 +615,24 @@ foreach ($slides as $sl) {
 </main>
 
 <footer class="kiosk-footer">
-  <div class="container footer-inner" style="color:rgba(255,255,255,0.85);">
-    <?php if (!empty($announcement['enabled']) && ((string) $announcement['title'] !== '' || (string) $announcement['text'] !== '')): ?>
-      <span><strong><?= dh((string) $announcement['title']) ?>:</strong> <?= dh((string) $announcement['text']) ?></span>
-    <?php else: ?>
-      <span><?= dh((string) $settings['site_title']) ?> · <?= dh((string) $settings['school_line']) ?></span>
-    <?php endif; ?>
+  <?php if ($hasAnnouncement):
+      $annLevel = in_array($announcement['level'] ?? 'info', ['info', 'warning', 'urgent'], true)
+          ? (string) $announcement['level']
+          : 'info';
+      $badgeLabel = $annLevel === 'urgent' ? 'WICHTIG' : ($annLevel === 'warning' ? 'HINWEIS' : 'INFO');
+  ?>
+    <div class="kiosk-ticker-bar kiosk-ticker-bar--<?= dh($annLevel) ?>" role="marquee" aria-label="Ankündigung">
+      <span class="kiosk-ticker-label">+++ <?= dh($badgeLabel) ?> +++</span>
+      <div class="kiosk-ticker-viewport">
+        <div class="kiosk-ticker-track">
+          <span><?= dh($tickerText) ?></span>
+          <span>+++ <?= dh($tickerText) ?></span>
+        </div>
+      </div>
+    </div>
+  <?php endif; ?>
+  <div class="container footer-inner kiosk-footer-meta" style="color:rgba(255,255,255,0.85);">
+    <span><?= dh((string) $settings['site_title']) ?> · <?= dh((string) $settings['school_line']) ?></span>
     <a style="color:#fff;" href="index.php">Zur Startseite</a>
   </div>
 </footer>
@@ -544,28 +641,10 @@ foreach ($slides as $sl) {
 (function () {
   const clockEl = document.getElementById('kioskClock');
   const fullDateEl = document.getElementById('kioskFullDate');
-  const weekdaysDe = [
-    'Sonntag',
-    'Montag',
-    'Dienstag',
-    'Mittwoch',
-    'Donnerstag',
-    'Freitag',
-    'Samstag'
-  ];
+  const weekdaysDe = ['Sonntag', 'Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 'Freitag', 'Samstag'];
   const monthsDe = [
-    'Januar',
-    'Februar',
-    'März',
-    'April',
-    'Mai',
-    'Juni',
-    'Juli',
-    'August',
-    'September',
-    'Oktober',
-    'November',
-    'Dezember'
+    'Januar', 'Februar', 'März', 'April', 'Mai', 'Juni',
+    'Juli', 'August', 'September', 'Oktober', 'November', 'Dezember'
   ];
 
   function pad2(n) {
@@ -579,11 +658,11 @@ foreach ($slides as $sl) {
         pad2(now.getHours()) + ':' + pad2(now.getMinutes()) + ':' + pad2(now.getSeconds());
     }
     if (fullDateEl) {
-      const wd = weekdaysDe[now.getDay()] || '';
-      const day = now.getDate();
-      const mo = monthsDe[now.getMonth()] || '';
-      const yr = now.getFullYear();
-      fullDateEl.textContent = wd + ', ' + day + '. ' + mo + ' ' + yr;
+      fullDateEl.textContent =
+        (weekdaysDe[now.getDay()] || '') + ', ' +
+        now.getDate() + '. ' +
+        (monthsDe[now.getMonth()] || '') + ' ' +
+        now.getFullYear();
     }
   }
   tickClock();
@@ -597,8 +676,21 @@ foreach ($slides as $sl) {
   const isSplit = <?= $layout === 'split' ? 'true' : 'false' ?>;
   if (!isSplit || !Array.isArray(slides) || slides.length <= 1) return;
 
+  const STORAGE_KEY = 'mosaic_kiosk_autorotate';
+  const urlOverride = <?= $initialAutoRotate === null ? 'null' : ($initialAutoRotate ? 'true' : 'false') ?>;
+
+  let autoRotate = true;
+  if (urlOverride !== null) {
+    autoRotate = urlOverride;
+    try { localStorage.setItem(STORAGE_KEY, autoRotate ? '1' : '0'); } catch (e) {}
+  } else {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEY);
+      if (saved === '0') autoRotate = false;
+    } catch (e) {}
+  }
+
   let idx = 0;
-  let paused = false;
   let timer = null;
 
   const stageEl = document.getElementById('slideStage');
@@ -609,14 +701,26 @@ foreach ($slides as $sl) {
   const counterEl = document.getElementById('slideCounter');
   const statusEl = document.getElementById('slideStatus');
   const progressBar = document.getElementById('kioskProgressBar');
-  const pauseBtn = document.getElementById('togglePauseBtn');
+  const toggleBtn = document.getElementById('toggleAutoRotateBtn');
+  const prevBtn = document.getElementById('prevSlideBtn');
+  const nextBtn = document.getElementById('nextSlideBtn');
+
+  function updateAutoRotateUI() {
+    if (toggleBtn) {
+      toggleBtn.textContent = autoRotate ? 'Auto-Rotation: An' : 'Auto-Rotation: Aus';
+      toggleBtn.classList.toggle('is-active', !autoRotate);
+    }
+    if (statusEl) {
+      statusEl.textContent = autoRotate ? 'Automatische Rotation aktiv' : 'Automatische Rotation aus';
+    }
+  }
 
   function animateProgress(durMs) {
     if (!progressBar) return;
     progressBar.style.transition = 'none';
     progressBar.style.width = '0%';
     void progressBar.offsetWidth;
-    if (!paused) {
+    if (autoRotate) {
       progressBar.style.transition = 'width ' + durMs + 'ms linear';
       progressBar.style.width = '100%';
     }
@@ -649,7 +753,7 @@ foreach ($slides as $sl) {
     if (timer) clearTimeout(timer);
     const durMs = Math.max(4, Math.min(120, Number(slides[idx]?.duration || 12))) * 1000;
     animateProgress(durMs);
-    if (paused) return;
+    if (!autoRotate) return;
     timer = setTimeout(function () {
       idx = (idx + 1) % slides.length;
       renderSlide(idx);
@@ -657,17 +761,32 @@ foreach ($slides as $sl) {
     }, durMs);
   }
 
-  if (pauseBtn) {
-    pauseBtn.addEventListener('click', function () {
-      paused = !paused;
-      pauseBtn.textContent = paused ? 'Weiter' : 'Pause';
-      if (statusEl) {
-        statusEl.textContent = paused ? 'Rotation pausiert' : 'Automatische Rotation aktiv';
-      }
+  if (toggleBtn) {
+    toggleBtn.addEventListener('click', function () {
+      autoRotate = !autoRotate;
+      try { localStorage.setItem(STORAGE_KEY, autoRotate ? '1' : '0'); } catch (e) {}
+      updateAutoRotateUI();
       scheduleNext();
     });
   }
 
+  if (prevBtn) {
+    prevBtn.addEventListener('click', function () {
+      idx = (idx - 1 + slides.length) % slides.length;
+      renderSlide(idx);
+      scheduleNext();
+    });
+  }
+
+  if (nextBtn) {
+    nextBtn.addEventListener('click', function () {
+      idx = (idx + 1) % slides.length;
+      renderSlide(idx);
+      scheduleNext();
+    });
+  }
+
+  updateAutoRotateUI();
   scheduleNext();
 })();
 </script>
