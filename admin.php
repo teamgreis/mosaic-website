@@ -217,6 +217,21 @@ if ($currentUser !== null && $_SERVER['REQUEST_METHOD'] === 'POST') {
                     mosaicWriteAuditLog($db, $currentUser, 'announcement.save', 'meta', 'announcement', 'Sonderankündigung gespeichert');
                     $notices[] = 'Sonderankündigung gespeichert.';
                 }
+            } elseif ($action === 'delete_announcement') {
+                if (!$canManageSystem) {
+                    $errors[] = 'Keine Berechtigung zum Löschen der Sonderankündigung.';
+                } else {
+                    setMeta('announcement', [
+                        'enabled' => false,
+                        'level' => 'info',
+                        'title' => '',
+                        'text' => '',
+                        'cta_label' => '',
+                        'cta_url' => '',
+                    ]);
+                    mosaicWriteAuditLog($db, $currentUser, 'announcement.delete', 'meta', 'announcement', 'Sonderankündigung gelöscht');
+                    $notices[] = 'Sonderankündigung gelöscht.';
+                }
             } elseif ($action === 'save_event') {
                 $id = trim((string) ($_POST['event_id'] ?? ''));
                 $title = trim((string) ($_POST['ev_title'] ?? ''));
@@ -569,6 +584,9 @@ if ($currentUser !== null && $_SERVER['REQUEST_METHOD'] === 'POST') {
                     $curSettings = getMeta('settings', []);
                     $p1 = trim((string) ($_POST['accent_primary'] ?? '#6e1d36'));
                     $p2 = trim((string) ($_POST['accent_secondary'] ?? '#36163b'));
+                    $logoMode = in_array($_POST['logo_mode'] ?? 'both', ['both', 'own', 'school', 'none'], true)
+                        ? (string) $_POST['logo_mode']
+                        : 'both';
                     $curSettings['site_title'] = trim((string) ($_POST['site_title'] ?? 'Mosaic – Safe Space'));
                     $curSettings['school_line'] = trim((string) ($_POST['school_line'] ?? ''));
                     $curSettings['hero_eyebrow'] = trim((string) ($_POST['hero_eyebrow'] ?? ''));
@@ -576,10 +594,15 @@ if ($currentUser !== null && $_SERVER['REQUEST_METHOD'] === 'POST') {
                     $curSettings['hero_lead'] = trim((string) ($_POST['hero_lead'] ?? ''));
                     $curSettings['accent_primary'] = preg_match('/^#[0-9a-fA-F]{6}$/', $p1) ? $p1 : '#6e1d36';
                     $curSettings['accent_secondary'] = preg_match('/^#[0-9a-fA-F]{6}$/', $p2) ? $p2 : '#36163b';
+                    $curSettings['logo_mode'] = $logoMode;
+                    $curSettings['own_logo_path'] = trim((string) ($_POST['own_logo_path'] ?? 'assets/mosaic-icon.png'));
+                    $curSettings['own_logo_label'] = trim((string) ($_POST['own_logo_label'] ?? 'Mosaic')) ?: 'Mosaic';
+                    $curSettings['school_logo_path'] = trim((string) ($_POST['school_logo_path'] ?? 'assets/ckr-logo.jpg'));
+                    $curSettings['school_logo_label'] = trim((string) ($_POST['school_logo_label'] ?? 'Schule')) ?: 'Schule';
                     $curSettings['legal_note'] = trim((string) ($_POST['legal_note'] ?? ''));
                     setMeta('settings', $curSettings);
-                    mosaicWriteAuditLog($db, $currentUser, 'settings.save', 'meta', 'settings', 'Einstellungen gespeichert');
-                    $notices[] = 'Einstellungen gespeichert.';
+                    mosaicWriteAuditLog($db, $currentUser, 'settings.save', 'meta', 'settings', 'Einstellungen & Logos gespeichert');
+                    $notices[] = 'Einstellungen & Logo-Auswahl gespeichert.';
                 }
             } elseif ($action === 'add_user') {
                 if (!$canManageTeam) {
@@ -649,6 +672,11 @@ $settings = getMeta('settings', [
     'hero_lead' => 'Im Mosaic findest du Ruhe, offene Ohren und gemeinsame Aktionen.',
     'accent_primary' => '#6e1d36',
     'accent_secondary' => '#36163b',
+    'logo_mode' => 'both',
+    'own_logo_path' => 'assets/mosaic-icon.png',
+    'own_logo_label' => 'Mosaic',
+    'school_logo_path' => 'assets/ckr-logo.jpg',
+    'school_logo_label' => 'Schule',
     'legal_note' => 'Impressum & Datenschutz – Schulprojekt Mosaic (Carl-Krämer-Realschule Hilchenbach).',
 ]);
 
@@ -1408,7 +1436,15 @@ if (!empty($_GET['edit_event'])) {
 
     <?php elseif ($activeTab === 'announcement'): ?>
       <div class="surface">
-        <h2 style="margin:0 0 12px; font-size:1.2rem; color:var(--mosaic-plum);">Sonderankündigung</h2>
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap; margin-bottom:12px;">
+          <h2 style="margin:0; font-size:1.2rem; color:var(--mosaic-plum);">Sonderankündigung</h2>
+          <form method="post" onsubmit="return confirm('Sonderankündigung wirklich löschen und deaktivieren?');">
+            <input type="hidden" name="csrf_token" value="<?= h(csrfToken()) ?>">
+            <input type="hidden" name="tab" value="announcement">
+            <input type="hidden" name="action" value="delete_announcement">
+            <button class="btn btn-sm btn-danger" type="submit">Ankündigung löschen</button>
+          </form>
+        </div>
         <form method="post">
           <input type="hidden" name="csrf_token" value="<?= h(csrfToken()) ?>">
           <input type="hidden" name="tab" value="announcement">
@@ -1573,11 +1609,44 @@ if (!empty($_GET['edit_event'])) {
 
     <?php elseif ($activeTab === 'settings'): ?>
       <div class="surface">
-        <h2 style="margin:0 0 12px; font-size:1.2rem; color:var(--mosaic-plum);">Design &amp; Startseiten-Texte</h2>
+        <h2 style="margin:0 0 12px; font-size:1.2rem; color:var(--mosaic-plum);">Design, Logos &amp; Startseiten-Texte</h2>
         <form method="post">
           <input type="hidden" name="csrf_token" value="<?= h(csrfToken()) ?>">
           <input type="hidden" name="tab" value="settings">
           <input type="hidden" name="action" value="save_settings">
+
+          <?php $curLogoMode = (string) ($settings['logo_mode'] ?? 'both'); ?>
+          <div class="field">
+            <label for="logo_mode">Logo-Anzeige (Eigenes Logo &amp; Schullogo)</label>
+            <select id="logo_mode" name="logo_mode">
+              <option value="both" <?= $curLogoMode === 'both' ? 'selected' : '' ?>>Beide Logos (Eigenes Logo + Schullogo)</option>
+              <option value="own" <?= $curLogoMode === 'own' ? 'selected' : '' ?>>Nur eigenes Logo</option>
+              <option value="school" <?= $curLogoMode === 'school' ? 'selected' : '' ?>>Nur Schullogo</option>
+              <option value="none" <?= $curLogoMode === 'none' ? 'selected' : '' ?>>Gar kein Logo</option>
+            </select>
+          </div>
+
+          <div class="grid-2">
+            <div class="field">
+              <label for="own_logo_path">Eigenes Logo (Bildpfad in assets/)</label>
+              <input id="own_logo_path" name="own_logo_path" type="text" value="<?= h((string) ($settings['own_logo_path'] ?? 'assets/mosaic-icon.png')) ?>">
+            </div>
+            <div class="field">
+              <label for="own_logo_label">Label eigenes Logo</label>
+              <input id="own_logo_label" name="own_logo_label" type="text" value="<?= h((string) ($settings['own_logo_label'] ?? 'Mosaic')) ?>">
+            </div>
+          </div>
+
+          <div class="grid-2">
+            <div class="field">
+              <label for="school_logo_path">Schullogo (Bildpfad in assets/)</label>
+              <input id="school_logo_path" name="school_logo_path" type="text" value="<?= h((string) ($settings['school_logo_path'] ?? 'assets/ckr-logo.jpg')) ?>">
+            </div>
+            <div class="field">
+              <label for="school_logo_label">Label Schullogo</label>
+              <input id="school_logo_label" name="school_logo_label" type="text" value="<?= h((string) ($settings['school_logo_label'] ?? 'Schule')) ?>">
+            </div>
+          </div>
 
           <div class="grid-2">
             <div class="field">

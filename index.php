@@ -36,6 +36,27 @@ function safeUrl(string $url): ?string
     return in_array($scheme, ['http', 'https'], true) ? $u : null;
 }
 
+function resolveSafeAssetPath(string $rawPath): ?string
+{
+    $p = trim($rawPath);
+    if ($p === '') {
+        return null;
+    }
+    if (preg_match('/[\x00-\x1F\x7F]/', $p) || preg_match('#^(https?:)?//#i', $p) || str_contains($p, '..') || str_contains($p, '\\')) {
+        return null;
+    }
+    $clean = ltrim($p, '/');
+    if ($clean === '') {
+        return null;
+    }
+    $baseReal = realpath(__DIR__);
+    $fullReal = realpath(__DIR__ . '/' . $clean);
+    if ($baseReal === false || $fullReal === false || !str_starts_with($fullReal, $baseReal . DIRECTORY_SEPARATOR) || !is_file($fullReal)) {
+        return null;
+    }
+    return $clean;
+}
+
 function resolveBrandIcon(): ?string
 {
     $candidates = [
@@ -50,6 +71,11 @@ function resolveBrandIcon(): ?string
         }
     }
     return null;
+}
+
+function resolveSchoolLogo(): ?string
+{
+    return is_file(__DIR__ . '/assets/ckr-logo.jpg') ? 'assets/ckr-logo.jpg' : null;
 }
 
 function resolveSocialImage(): ?string
@@ -86,7 +112,20 @@ $settings = array_merge([
     'accent_primary' => '#6e1d36',
     'accent_secondary' => '#36163b',
     'legal_note' => 'Impressum & Datenschutz – Schulprojekt Mosaic (Carl-Krämer-Realschule Hilchenbach).',
+    'logo_mode' => 'both', // both | own | school | none
+    'own_logo_path' => resolveBrandIcon() ?? '',
+    'own_logo_label' => 'Mosaic',
+    'school_logo_path' => resolveSchoolLogo() ?? '',
+    'school_logo_label' => 'Schule',
 ], $metaMap['settings'] ?? []);
+
+$logoMode = in_array((string) ($settings['logo_mode'] ?? 'both'), ['both', 'own', 'school', 'none'], true)
+    ? (string) $settings['logo_mode']
+    : 'both';
+$ownLogoFile = resolveSafeAssetPath((string) ($settings['own_logo_path'] ?? '')) ?? resolveBrandIcon();
+$schoolLogoFile = resolveSafeAssetPath((string) ($settings['school_logo_path'] ?? '')) ?? resolveSchoolLogo();
+$showOwnLogo = ($logoMode === 'both' || $logoMode === 'own') && $ownLogoFile !== null;
+$showSchoolLogo = ($logoMode === 'both' || $logoMode === 'school') && $schoolLogoFile !== null;
 
 $announcement = array_merge([
     'enabled' => false,
@@ -130,7 +169,7 @@ foreach ($events as $ev) {
 $p1 = preg_match('/^#[0-9a-fA-F]{6}$/', (string) $settings['accent_primary']) ? (string) $settings['accent_primary'] : '#6e1d36';
 $p2 = preg_match('/^#[0-9a-fA-F]{6}$/', (string) $settings['accent_secondary']) ? (string) $settings['accent_secondary'] : '#36163b';
 $ctaHref = safeUrl((string) ($announcement['cta_url'] ?? ''));
-$brandIcon = resolveBrandIcon();
+$faviconPath = $ownLogoFile ?? $schoolLogoFile;
 $socialImage = resolveSocialImage();
 
 $a11y = $_SESSION['mosaic_a11y'] ?? [];
@@ -160,9 +199,9 @@ if (!empty($a11y['reduced_motion'])) {
     <meta name="twitter:image" content="<?= h($socialImage) ?>">
   <?php endif; ?>
   <link rel="stylesheet" href="assets/style.css">
-  <?php if ($brandIcon !== null): ?>
-    <link rel="icon" href="<?= h($brandIcon) ?>">
-    <link rel="apple-touch-icon" href="<?= h($brandIcon) ?>">
+  <?php if ($faviconPath !== null): ?>
+    <link rel="icon" href="<?= h($faviconPath) ?>">
+    <link rel="apple-touch-icon" href="<?= h($faviconPath) ?>">
   <?php endif; ?>
   <style>
     :root {
@@ -190,17 +229,25 @@ if (!empty($a11y['reduced_motion'])) {
 <body class="<?= h(implode(' ', $bodyClasses)) ?>">
 <header class="site-header">
   <div class="container header-inner">
-    <a class="brand-link" href="index.php">
-      <?php if ($brandIcon !== null): ?>
-        <img class="brand-img" src="<?= h($brandIcon) ?>" alt="" width="40" height="40">
-      <?php else: ?>
-        <span class="brand-mark" aria-hidden="true">M</span>
+    <div class="brand-cluster">
+      <a class="brand-link" href="index.php">
+        <?php if ($showOwnLogo): ?>
+          <img class="brand-img" src="<?= h($ownLogoFile) ?>" alt="<?= h((string) $settings['own_logo_label']) ?>" width="42" height="42">
+        <?php elseif ($logoMode === 'none' || (!$showOwnLogo && !$showSchoolLogo)): ?>
+          <span class="brand-mark" aria-hidden="true">M</span>
+        <?php endif; ?>
+        <span>
+          <?= h((string) $settings['site_title']) ?>
+          <span class="brand-sub"><?= h((string) $settings['school_line']) ?></span>
+        </span>
+      </a>
+      <?php if ($showSchoolLogo): ?>
+        <span class="brand-logo-badge">
+          <img src="<?= h($schoolLogoFile) ?>" alt="<?= h((string) $settings['school_logo_label']) ?>" width="30" height="30">
+          <span><?= h((string) $settings['school_logo_label']) ?></span>
+        </span>
       <?php endif; ?>
-      <span>
-        <?= h((string) $settings['site_title']) ?>
-        <span class="brand-sub"><?= h((string) $settings['school_line']) ?></span>
-      </span>
-    </a>
+    </div>
     <nav aria-label="Hauptnavigation">
       <ul class="nav-list">
         <li><a href="#kalender">Kalender &amp; Termine</a></li>

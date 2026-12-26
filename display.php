@@ -34,6 +34,28 @@ function resolveSafeDisplayImage(string $rawPath): ?string
     return $clean;
 }
 
+function resolveDefaultOwnLogo(): ?string
+{
+    foreach (['assets/mosaic-icon.png', 'assets/mosaic-badge.png', 'assets/mosaic-banner.png'] as $cand) {
+        $safe = resolveSafeDisplayImage($cand);
+        if ($safe !== null) {
+            return $safe;
+        }
+    }
+    return null;
+}
+
+function resolveDefaultSchoolLogo(): ?string
+{
+    foreach (['assets/ckr-logo.jpg'] as $cand) {
+        $safe = resolveSafeDisplayImage($cand);
+        if ($safe !== null) {
+            return $safe;
+        }
+    }
+    return null;
+}
+
 $db = mosaicDb();
 
 $metaRows = $db->query("SELECT `meta_key`, `meta_value` FROM `mosaic_meta`")->fetchAll();
@@ -48,7 +70,20 @@ $settings = array_merge([
     'school_line' => 'Carl-Krämer-Realschule Hilchenbach',
     'accent_primary' => '#6e1d36',
     'accent_secondary' => '#36163b',
+    'logo_mode' => 'both', // both | own | school | none
+    'own_logo_path' => resolveDefaultOwnLogo() ?? '',
+    'own_logo_label' => 'Mosaic',
+    'school_logo_path' => resolveDefaultSchoolLogo() ?? '',
+    'school_logo_label' => 'Schule',
 ], $metaMap['settings'] ?? []);
+
+$logoMode = in_array((string) ($settings['logo_mode'] ?? 'both'), ['both', 'own', 'school', 'none'], true)
+    ? (string) $settings['logo_mode']
+    : 'both';
+$ownLogoImg = resolveSafeDisplayImage((string) ($settings['own_logo_path'] ?? '')) ?? resolveDefaultOwnLogo();
+$schoolLogoImg = resolveSafeDisplayImage((string) ($settings['school_logo_path'] ?? '')) ?? resolveDefaultSchoolLogo();
+$showOwnLogo = ($logoMode === 'both' || $logoMode === 'own') && $ownLogoImg !== null;
+$showSchoolLogo = ($logoMode === 'both' || $logoMode === 'school') && $schoolLogoImg !== null;
 
 $announcement = array_merge([
     'enabled' => false,
@@ -119,16 +154,87 @@ foreach ($slides as $sl) {
       --mosaic-plum: <?= dh($p2) ?>;
     }
     body.kiosk-body {
-      background: #140b18;
+      position: relative;
+      background: radial-gradient(circle at 15% 15%, rgba(110, 29, 54, 0.28), transparent 45%),
+                  radial-gradient(circle at 85% 80%, rgba(184, 59, 101, 0.2), transparent 48%),
+                  #120916;
       color: #fff;
       min-height: 100vh;
       display: flex;
       flex-direction: column;
+      overflow-x: hidden;
+    }
+    .kiosk-ambient {
+      position: fixed;
+      inset: 0;
+      z-index: 0;
+      pointer-events: none;
+      overflow: hidden;
+    }
+    .kiosk-orb {
+      position: absolute;
+      border-radius: 999px;
+      filter: blur(70px);
+      opacity: 0.36;
+      animation: kioskFloat 16s ease-in-out infinite alternate;
+    }
+    .kiosk-orb--1 {
+      width: 380px;
+      height: 380px;
+      top: -90px;
+      left: -60px;
+      background: radial-gradient(circle, var(--mosaic-wine), transparent 72%);
+    }
+    .kiosk-orb--2 {
+      width: 420px;
+      height: 420px;
+      bottom: -110px;
+      right: -70px;
+      background: radial-gradient(circle, #9d2b58, transparent 72%);
+      animation-delay: -6s;
+      animation-duration: 21s;
+    }
+    @keyframes kioskFloat {
+      0% { transform: translate3d(0, 0, 0) scale(1); }
+      50% { transform: translate3d(32px, -24px, 0) scale(1.08); }
+      100% { transform: translate3d(-24px, 28px, 0) scale(0.96); }
+    }
+    .kiosk-top,
+    .kiosk-main,
+    .kiosk-footer {
+      position: relative;
+      z-index: 1;
     }
     .kiosk-top {
       background: linear-gradient(135deg, var(--mosaic-wine), var(--mosaic-plum));
       padding: 14px 0;
-      border-bottom: 1px solid rgba(255,255,255,0.14);
+      border-bottom: 1px solid rgba(255,255,255,0.16);
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.28);
+    }
+    .kiosk-logos {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .kiosk-logo-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 4px 10px 4px 5px;
+      border-radius: 12px;
+      background: rgba(255, 255, 255, 0.14);
+      border: 1px solid rgba(255, 255, 255, 0.25);
+      font-size: 0.8rem;
+      font-weight: 700;
+    }
+    .kiosk-logo-chip img {
+      width: 30px;
+      height: 30px;
+      border-radius: 8px;
+      object-fit: contain;
+      background: #fff;
+      padding: 2px;
     }
     .kiosk-main {
       flex: 1;
@@ -144,36 +250,69 @@ foreach ($slides as $sl) {
       }
     }
     .slide-stage {
-      background: #211229;
-      border: 1px solid rgba(255,255,255,0.15);
-      border-radius: 20px;
-      padding: 24px;
+      position: relative;
+      overflow: hidden;
+      background: linear-gradient(155deg, rgba(40, 21, 51, 0.92), rgba(24, 12, 33, 0.94));
+      backdrop-filter: blur(12px);
+      border: 1px solid rgba(255,255,255,0.18);
+      border-radius: 22px;
+      padding: 26px;
       display: flex;
       flex-direction: column;
       justify-content: space-between;
-      min-height: 300px;
+      min-height: 320px;
       min-width: 0;
       overflow-wrap: anywhere;
+      box-shadow: 0 20px 48px rgba(0, 0, 0, 0.35);
+    }
+    .slide-stage.is-animating {
+      animation: slideFadeIn 0.55s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    @keyframes slideFadeIn {
+      from { opacity: 0; transform: translateY(14px) scale(0.99); }
+      to { opacity: 1; transform: translateY(0) scale(1); }
     }
     .slide-img {
       width: 100%;
-      max-height: 240px;
+      max-height: 250px;
       object-fit: contain;
       border-radius: 14px;
       margin: 14px 0;
-      background: rgba(255,255,255,0.04);
+      background: rgba(255,255,255,0.06);
+      padding: 6px;
+    }
+    .kiosk-progress {
+      position: relative;
+      height: 4px;
+      width: 100%;
+      background: rgba(255, 255, 255, 0.14);
+      border-radius: 999px;
+      overflow: hidden;
+      margin-top: 14px;
+    }
+    .kiosk-progress-bar {
+      height: 100%;
+      width: 0%;
+      background: linear-gradient(90deg, #ff8fb1, #ffffff);
+      transition: width linear;
     }
     .side-panel {
-      background: #211229;
-      border: 1px solid rgba(255,255,255,0.15);
-      border-radius: 20px;
-      padding: 20px;
+      background: linear-gradient(155deg, rgba(40, 21, 51, 0.9), rgba(24, 12, 33, 0.92));
+      backdrop-filter: blur(12px);
+      border: 1px solid rgba(255,255,255,0.16);
+      border-radius: 22px;
+      padding: 22px;
       min-width: 0;
       overflow-wrap: anywhere;
+      box-shadow: 0 20px 48px rgba(0, 0, 0, 0.3);
     }
     .kiosk-ev {
-      border-bottom: 1px solid rgba(255,255,255,0.1);
+      border-bottom: 1px solid rgba(255,255,255,0.12);
       padding: 10px 0;
+      transition: transform 0.2s ease;
+    }
+    .kiosk-ev:hover {
+      transform: translateX(3px);
     }
     .kiosk-ev:last-child { border-bottom: none; }
     .kiosk-grid {
@@ -187,8 +326,8 @@ foreach ($slides as $sl) {
       }
     }
     .kiosk-footer {
-      background: #1b0f22;
-      border-top: 1px solid rgba(255,255,255,0.12);
+      background: rgba(24, 13, 31, 0.92);
+      border-top: 1px solid rgba(255,255,255,0.14);
       padding: 12px 0;
       font-size: 0.9rem;
     }
@@ -200,20 +339,50 @@ foreach ($slides as $sl) {
       border-radius: 999px;
       border: 1px solid rgba(255,255,255,0.28);
       white-space: nowrap;
+      transition: background-color 0.16s ease, color 0.16s ease;
     }
     .chip-link.is-active {
       background: #fff;
       color: var(--mosaic-plum);
       font-weight: 700;
     }
+    @media (prefers-reduced-motion: reduce) {
+      .kiosk-orb,
+      .slide-stage.is-animating {
+        animation: none !important;
+      }
+    }
   </style>
 </head>
 <body class="kiosk-body">
+<div class="kiosk-ambient" aria-hidden="true">
+  <span class="kiosk-orb kiosk-orb--1"></span>
+  <span class="kiosk-orb kiosk-orb--2"></span>
+</div>
+
 <header class="kiosk-top">
   <div class="container header-inner">
-    <div style="min-width:0;">
-      <strong><?= dh((string) $settings['site_title']) ?> – Monitor-Board</strong>
-      <span class="brand-sub" style="color:rgba(255,255,255,0.82);"><?= dh((string) $settings['school_line']) ?></span>
+    <div style="display:flex; align-items:center; gap:12px; flex-wrap:wrap; min-width:0;">
+      <?php if ($showOwnLogo || $showSchoolLogo): ?>
+        <div class="kiosk-logos">
+          <?php if ($showOwnLogo): ?>
+            <span class="kiosk-logo-chip">
+              <img src="<?= dh($ownLogoImg) ?>" alt="<?= dh((string) $settings['own_logo_label']) ?>">
+              <span><?= dh((string) $settings['own_logo_label']) ?></span>
+            </span>
+          <?php endif; ?>
+          <?php if ($showSchoolLogo): ?>
+            <span class="kiosk-logo-chip">
+              <img src="<?= dh($schoolLogoImg) ?>" alt="<?= dh((string) $settings['school_logo_label']) ?>">
+              <span><?= dh((string) $settings['school_logo_label']) ?></span>
+            </span>
+          <?php endif; ?>
+        </div>
+      <?php endif; ?>
+      <div style="min-width:0;">
+        <strong><?= dh((string) $settings['site_title']) ?> – Monitor-Board</strong>
+        <span class="brand-sub" style="color:rgba(255,255,255,0.82);"><?= dh((string) $settings['school_line']) ?></span>
+      </div>
     </div>
     <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
       <a class="chip-link <?= $layout === 'split' ? 'is-active' : '' ?>" href="?audience=<?= dh($audience) ?>&amp;layout=split">Rotation</a>
@@ -259,7 +428,7 @@ foreach ($slides as $sl) {
       <?php endforeach; ?>
     </div>
   <?php else: ?>
-    <section class="slide-stage" aria-live="polite">
+    <section id="slideStage" class="slide-stage is-animating" aria-live="polite">
       <div>
         <span id="slideBadge" class="tag"><?= dh($slidesPayload[0]['badge']) ?></span>
         <h1 id="slideTitle" style="margin:14px 0 10px; font-size:clamp(1.5rem, 3.4vw, 2.4rem); line-height:1.15;">
@@ -274,9 +443,14 @@ foreach ($slides as $sl) {
           <?= nl2br(dh($slidesPayload[0]['body'])) ?>
         </p>
       </div>
-      <div style="display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap; margin-top:20px; font-size:0.85rem; opacity:0.75;">
-        <span id="slideCounter">Folie 1 von <?= count($slidesPayload) ?></span>
-        <span id="slideStatus">Automatische Rotation aktiv</span>
+      <div>
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap; margin-top:20px; font-size:0.85rem; opacity:0.78;">
+          <span id="slideCounter">Folie 1 von <?= count($slidesPayload) ?></span>
+          <span id="slideStatus">Automatische Rotation aktiv</span>
+        </div>
+        <div class="kiosk-progress" aria-hidden="true">
+          <div id="kioskProgressBar" class="kiosk-progress-bar"></div>
+        </div>
       </div>
     </section>
 
@@ -336,17 +510,35 @@ foreach ($slides as $sl) {
   let paused = false;
   let timer = null;
 
+  const stageEl = document.getElementById('slideStage');
   const badgeEl = document.getElementById('slideBadge');
   const titleEl = document.getElementById('slideTitle');
   const imgEl = document.getElementById('slideImage');
   const bodyEl = document.getElementById('slideBody');
   const counterEl = document.getElementById('slideCounter');
   const statusEl = document.getElementById('slideStatus');
+  const progressBar = document.getElementById('kioskProgressBar');
   const pauseBtn = document.getElementById('togglePauseBtn');
+
+  function animateProgress(durMs) {
+    if (!progressBar) return;
+    progressBar.style.transition = 'none';
+    progressBar.style.width = '0%';
+    void progressBar.offsetWidth;
+    if (!paused) {
+      progressBar.style.transition = 'width ' + durMs + 'ms linear';
+      progressBar.style.width = '100%';
+    }
+  }
 
   function renderSlide(i) {
     const s = slides[i];
     if (!s) return;
+    if (stageEl) {
+      stageEl.classList.remove('is-animating');
+      void stageEl.offsetWidth;
+      stageEl.classList.add('is-animating');
+    }
     if (badgeEl) badgeEl.textContent = s.badge || 'Info';
     if (titleEl) titleEl.textContent = s.title || '';
     if (bodyEl) bodyEl.textContent = s.body || '';
@@ -364,8 +556,9 @@ foreach ($slides as $sl) {
 
   function scheduleNext() {
     if (timer) clearTimeout(timer);
-    if (paused) return;
     const durMs = Math.max(4, Math.min(120, Number(slides[idx]?.duration || 12))) * 1000;
+    animateProgress(durMs);
+    if (paused) return;
     timer = setTimeout(function () {
       idx = (idx + 1) % slides.length;
       renderSlide(idx);
@@ -380,7 +573,7 @@ foreach ($slides as $sl) {
       if (statusEl) {
         statusEl.textContent = paused ? 'Rotation pausiert' : 'Automatische Rotation aktiv';
       }
-      if (!paused) scheduleNext();
+      scheduleNext();
     });
   }
 
