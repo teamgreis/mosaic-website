@@ -1,10 +1,15 @@
-# Mosaic – Website & Team-Admin (`my_webapp` / YunoHost)
+# Mosaic – Safe Space (Schulprojekt Carl-Krämer-Realschule Hilchenbach)
 
-Schülergeführtes Safe-Space-Projekt an der **Carl-Krämer-Realschule Hilchenbach**.
+Web-Anwendung für den Safe Space der **Carl-Krämer-Realschule Hilchenbach** inklusive:
+- **Startseite (`index.php`):** Sonderankündigung, Hero-Bereich, Monatskalender & Termine sowie dynamischer Block-Baukasten (Text, Karten, FAQ).
+- **Team-Studio (`admin.php`):** Rollen- und rechtegestütztes Backend (`mosaic_users`, `mosaic_permissions`, `mosaic_role_permissions`, `mosaic_user_permissions`) für Übersicht, Kalender, Pausenplan, Schüler & Eltern, Klassenbuch, Monitor-Board, Ankündigungen, Baukasten, Design/Texte, Accounts sowie JSON-Backup & Schema-Migrationen.
+- **Lehrer-Portal (`teachers.php`):** Eigener geschützter Bereich für Lehrkräfte (`role = teacher`) zur Pflege der Pausenbesetzung (`mosaic_break_duty`) und des Safe-Space-Klassenbuchs (`mosaic_classbook_entries`).
+- **Schüler- & Elternbereich (`student_parent.php`):** Rollenbasierter Bereich für `student` und `parent` mit zugeordneten Profilen sowie für die jeweilige Gruppe freigegebenen Klassenbuch-Einträgen.
+- **Mosaic Hub (`mosaic_hub.php`):** Ressourcen- & Hilfeverzeichnis, vertrauliche Gesprächsanfragen (`mosaic_support_requests`) sowie für Team/Lehrkräfte Aufgaben (`mosaic_tasks`), interne Mitteilungen (`mosaic_messages`) und Raumreservierungen (`mosaic_rooms`, `mosaic_room_bookings`).
+- **Monitor-Board (`display.php`):** Kiosk-/Flur-/Lehrerzimmer-Ansicht mit automatischer Folienrotation (`split`) oder Gesamtübersicht (`grid`), Zielgruppenfilter (`all`, `public`, `teachers`) und anstehenden Terminen.
+- **Barrierefreiheit & Kennzahlen (`portal_insights.php`):** Session-basierte Anzeigeoptionen (größere Schrift, stärkerer Kontrast, Bewegungsreduktion), aggregierte Kennzahlen (`dashboard.view`) und Audit-Protokoll (`audit.view`).
 
-## Einrichtung auf YunoHost (`my_webapp`)
-1. Installiere in YunoHost eine `my_webapp`-Instanz mit **PHP-Unterstützung**.
-2. Lade `index.php`, `admin.php`, `404.php`, `assets/style.css`, `data/content.json` sowie die Logo-Dateien (`assets/mosaic-banner.png`, `assets/mosaic-icon.png`, `assets/mosaic-og.png`) in das Webverzeichnis hoch.
-3. Setze für `data/` und `data/content.json` Schreibrechte für den Webserver-Benutzer (z. B. `www-data`), damit `admin.php` speichern kann.
-4. Sichere `admin.php` über die YunoHost-Zugriffsrechte/SSO ab, sodass nur berechtigte Teammitglieder zugreifen können.
-5. Prüfe vor Veröffentlichung alle rechtlichen Angaben (Impressum, Datenschutz, verantwortliche Stellen, offizielle Schuladresse, freigegebene Medien/Logos) mit den zuständigen schulischen Verantwortlichen.
+## Ersteinrichtung & Datenbank
+1. Webserver mit PHP 8.1+ (PDO MySQL) und MariaDB/MySQL bereitstellen.
+2. Beim ersten Aufruf einer Seite startet automatisch die Ersteinrichtung (`ensureMosaicConfiguredOrRenderSetup()`). Alternativ können Umgebungsvariablen (`MOSAIC_DB_HOST`, `MOSAIC_DB_NAME`, `MOSAIC_DB_USER`, `MOSAIC_DB_PASS`) gesetzt werden.
+3. Nach Eingabe der Datenbankdaten und des ersten Admin-Accounts werden die Tabellen sowie Schema-Migrationen bis Version **4** automatisch angelegt.

@@ -1,11 +1,9 @@
 <?php
 declare(strict_types=1);
 
-if (session_status() !== PHP_SESSION_ACTIVE) {
-    session_start();
-}
-
 require_once __DIR__ . '/db_config.php';
+mosaicStartSession();
+
 if (!ensureMosaicConfiguredOrRenderSetup()) {
     exit;
 }
@@ -21,7 +19,16 @@ function safeUrl(string $url): ?string
     if ($u === '') {
         return null;
     }
-    if (str_starts_with($u, '/') || str_starts_with($u, '#') || str_starts_with($u, './')) {
+    if (preg_match('/[\x00-\x1F\x7F]/', $u)) {
+        return null;
+    }
+    if (str_starts_with($u, '#')) {
+        return $u;
+    }
+    if (str_starts_with($u, '/') && !str_starts_with($u, '//')) {
+        return $u;
+    }
+    if (str_starts_with($u, './')) {
         return $u;
     }
     $parts = parse_url($u);
@@ -251,7 +258,7 @@ if (!empty($a11y['reduced_motion'])) {
     <div class="calendar-layout">
       <div class="surface">
         <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
-          <strong><?= h(date('F Y', $firstTs)) ?></strong>
+          <strong><?= h(mosaicFormatMonthYear($firstTs)) ?></strong>
           <div style="display:flex; gap:6px;">
             <a class="btn btn-outline-light" style="color:var(--mosaic-ink); border-color:var(--mosaic-line); padding:5px 10px;" href="?ym=<?= h($prevYm) ?>#kalender">←</a>
             <a class="btn btn-outline-light" style="color:var(--mosaic-ink); border-color:var(--mosaic-line); padding:5px 10px;" href="?ym=<?= h(date('Y-m')) ?>#kalender">Heute</a>

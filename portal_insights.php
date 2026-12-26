@@ -1,17 +1,9 @@
 <?php
 declare(strict_types=1);
 
-session_set_cookie_params([
-    'lifetime' => 0,
-    'path' => '/',
-    'httponly' => true,
-    'samesite' => 'Lax',
-    'secure' => (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
-        || (($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '') === 'https'),
-]);
-session_start();
-
 require_once __DIR__ . '/db_config.php';
+mosaicStartSession();
+
 if (!ensureMosaicConfiguredOrRenderSetup()) {
     exit;
 }
@@ -70,7 +62,6 @@ $activeAccount = (string) (
 $canViewStats = $activeAccount !== '' && mosaicHasPermission($db, $activeAccount, 'dashboard.view');
 $canViewAudit = $activeAccount !== '' && mosaicHasPermission($db, $activeAccount, 'audit.view');
 
-// Anonymisierte / aggregierte Kennzahlen ohne personenbezogene Profile
 $stats = [
     'events_total' => 0,
     'tasks_open' => 0,

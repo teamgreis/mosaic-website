@@ -6,6 +6,62 @@ const MOSAIC_CONFIG_FILE = MOSAIC_DATA_DIR . '/config.php';
 const MOSAIC_LEGACY_CONTENT_FILE = MOSAIC_DATA_DIR . '/content.json';
 const MOSAIC_LATEST_SCHEMA_VERSION = 4;
 
+function mosaicSendSecurityHeaders(): void
+{
+    if (headers_sent()) {
+        return;
+    }
+    header('X-Content-Type-Options: nosniff');
+    header('X-Frame-Options: SAMEORIGIN');
+    header('Referrer-Policy: strict-origin-when-cross-origin');
+}
+
+function mosaicStartSession(): void
+{
+    mosaicSendSecurityHeaders();
+    if (session_status() === PHP_SESSION_ACTIVE) {
+        return;
+    }
+    $isHttps = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
+        || (strtolower((string) ($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '')) === 'https');
+
+    session_set_cookie_params([
+        'lifetime' => 0,
+        'path' => '/',
+        'httponly' => true,
+        'samesite' => 'Lax',
+        'secure' => $isHttps,
+    ]);
+    session_start();
+}
+
+function mosaicFormatMonthYear(int $timestamp): string
+{
+    if (class_exists('IntlDateFormatter')) {
+        $fmt = new IntlDateFormatter(
+            'de_DE',
+            IntlDateFormatter::NONE,
+            IntlDateFormatter::NONE,
+            date_default_timezone_get(),
+            IntlDateFormatter::GREGORIAN,
+            'MMMM yyyy'
+        );
+        $formatted = $fmt->format($timestamp);
+        if (is_string($formatted) && $formatted !== '') {
+            return $formatted;
+        }
+    }
+
+    $months = [
+        1 => 'Januar', 2 => 'Februar', 3 => 'März', 4 => 'April',
+        5 => 'Mai', 6 => 'Juni', 7 => 'Juli', 8 => 'August',
+        9 => 'September', 10 => 'Oktober', 11 => 'November', 12 => 'Dezember',
+    ];
+    $m = (int) date('n', $timestamp);
+    $y = (int) date('Y', $timestamp);
+    return ($months[$m] ?? date('F', $timestamp)) . ' ' . $y;
+}
+
 function mosaicLoadConfig(): ?array
 {
     $envHost = getenv('MOSAIC_DB_HOST');
@@ -91,12 +147,26 @@ function mosaicSaveConfig(array $cfg): void
 
 function mosaicCreatePdo(array $cfg, bool $includeDbName = true): PDO
 {
-    $dsn = 'mysql:host=' . $cfg['host'] . ';charset=utf8mb4';
+    $host = trim((string) ($cfg['host'] ?? ''));
+    $port = null;
+    if (preg_match('/^\[([^\]]+)\]:(\d+)$/', $host, $m)) {
+        $host = $m[1];
+        $port = (int) $m[2];
+    } elseif (substr_count($host, ':') === 1 && preg_match('/^([^:]+):(\d+)$/', $host, $m)) {
+        $host = $m[1];
+        $port = (int) $m[2];
+    }
+
+    $dsn = 'mysql:host=' . $host;
+    if ($port !== null && $port > 0 && $port <= 65535) {
+        $dsn .= ';port=' . $port;
+    }
+    $dsn .= ';charset=utf8mb4';
     if ($includeDbName) {
         $dsn .= ';dbname=' . $cfg['name'];
     }
 
-    return new PDO($dsn, $cfg['user'], $cfg['pass'], [
+    return new PDO($dsn, (string) $cfg['user'], (string) ($cfg['pass'] ?? ''), [
         PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
         PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
         PDO::ATTR_EMULATE_PREPARES => false,
@@ -315,7 +385,6 @@ function runMosaicMigrations(PDO $db): void
     }
 
     if ($current < 4) {
-        // Granulares Berechtigungsmodell (Rollen- & Nutzerrechte)
         $db->exec(
             "CREATE TABLE IF NOT EXISTS `mosaic_permissions` (
               `perm_key` VARCHAR(80) NOT NULL,
@@ -341,7 +410,6 @@ function runMosaicMigrations(PDO $db): void
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
         );
 
-        // Audit-Log & Benachrichtigungen & Nachrichten
         $db->exec(
             "CREATE TABLE IF NOT EXISTS `mosaic_audit_logs` (
               `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
@@ -384,7 +452,6 @@ function runMosaicMigrations(PDO $db): void
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
         );
 
-        // Aufgaben & Kommentare
         $db->exec(
             "CREATE TABLE IF NOT EXISTS `mosaic_tasks` (
               `id` VARCHAR(40) NOT NULL,
@@ -413,7 +480,6 @@ function runMosaicMigrations(PDO $db): void
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
         );
 
-        // Ressourcen, Räume, Raumreservierungen & Veranstaltungsanmeldungen
         $db->exec(
             "CREATE TABLE IF NOT EXISTS `mosaic_resources` (
               `id` VARCHAR(40) NOT NULL,
@@ -468,7 +534,6 @@ function runMosaicMigrations(PDO $db): void
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
         );
 
-        // Vertrauliche Gesprächsanfragen & Gesprächstermine (datensparsam modelliert)
         $db->exec(
             "CREATE TABLE IF NOT EXISTS `mosaic_support_requests` (
               `id` VARCHAR(40) NOT NULL,
@@ -500,7 +565,6 @@ function runMosaicMigrations(PDO $db): void
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
         );
 
-        // Standard-Berechtigungen & Rollenzuordnungen vorbefüllen
         $perms = [
             ['dashboard.view', 'Übersicht und Kennzahlen einsehen'],
             ['calendar.view', 'Kalender einsehen'],
@@ -565,7 +629,6 @@ function mosaicHasPermission(PDO $db, string $username, string $permKey): bool
     $uid = (int) $userRow['id'];
     $role = strtolower((string) ($userRow['role'] ?? ''));
 
-    // Individuelle Nutzer-Übersteuerung prüfen
     $upStmt = $db->prepare("SELECT `allowed` FROM `mosaic_user_permissions` WHERE `user_id` = :uid AND `perm_key` = :pk LIMIT 1");
     $upStmt->execute([':uid' => $uid, ':pk' => $permKey]);
     $override = $upStmt->fetchColumn();
@@ -718,11 +781,13 @@ function ensureMosaicSchema(): void
 
 function ensureMosaicConfiguredOrRenderSetup(): bool
 {
+    mosaicSendSecurityHeaders();
     $cfg = mosaicLoadConfig();
 
     if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['setup_action'] ?? '') === 'init_mosaic') {
         $host = trim((string) ($_POST['db_host'] ?? '127.0.0.1'));
-        $name = preg_replace('/[^a-zA-Z0-9_]/', '', (string) ($_POST['db_name'] ?? 'mosaic')) ?: 'mosaic';
+        $rawName = trim((string) ($_POST['db_name'] ?? 'mosaic'));
+        $name = preg_replace('/[^a-zA-Z0-9_]/', '', $rawName) ?: 'mosaic';
         $user = trim((string) ($_POST['db_user'] ?? 'mosaic'));
         $pass = (string) ($_POST['db_pass'] ?? '');
         $adminUser = strtolower(trim((string) ($_POST['admin_user'] ?? '')));
@@ -749,8 +814,9 @@ function ensureMosaicConfiguredOrRenderSetup(): bool
                     $dbConnectError = $ex->getMessage();
                     try {
                         $serverPdo = mosaicCreatePdo($candidate, false);
+                        $quotedDb = '`' . str_replace('`', '``', $name) . '`';
                         $serverPdo->exec(
-                            "CREATE DATABASE IF NOT EXISTS `" . $name . "` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"
+                            "CREATE DATABASE IF NOT EXISTS " . $quotedDb . " CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"
                         );
                         mosaicCreatePdo($candidate, true);
                         $dbConnectError = null;

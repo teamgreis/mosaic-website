@@ -1,17 +1,9 @@
 <?php
 declare(strict_types=1);
 
-session_set_cookie_params([
-    'lifetime' => 0,
-    'path' => '/',
-    'httponly' => true,
-    'samesite' => 'Lax',
-    'secure' => (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
-        || (($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '') === 'https'),
-]);
-session_start();
-
 require_once __DIR__ . '/db_config.php';
+mosaicStartSession();
+
 if (!ensureMosaicConfiguredOrRenderSetup()) {
     exit;
 }
@@ -57,7 +49,7 @@ function authenticateStudentOrParent(string $username, string $password): ?array
     }
 
     return [
-        'username' => (string) $row['username'],
+        'username' => strtolower((string) $row['username']),
         'role' => $role,
     ];
 }
@@ -94,13 +86,23 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'sp_lo
     }
 }
 
-$spUser = $_SESSION['mosaic_sp_user'] ?? null;
+$spUser = isset($_SESSION['mosaic_sp_user']) && is_string($_SESSION['mosaic_sp_user']) && $_SESSION['mosaic_sp_user'] !== ''
+    ? strtolower(trim($_SESSION['mosaic_sp_user']))
+    : null;
 $spRole = strtolower((string) ($_SESSION['mosaic_sp_role'] ?? ''));
 
-if ($spUser !== null && !in_array($spRole, ['student', 'parent'], true)) {
-    unset($_SESSION['mosaic_sp_user'], $_SESSION['mosaic_sp_role']);
-    $spUser = null;
-    $spRole = '';
+if ($spUser !== null) {
+    $uChk = $db->prepare("SELECT `role`, `active` FROM `mosaic_users` WHERE LOWER(`username`) = :u LIMIT 1");
+    $uChk->execute([':u' => $spUser]);
+    $uRow = $uChk->fetch();
+    $dbRole = strtolower((string) ($uRow['role'] ?? ''));
+    if (!$uRow || (int) ($uRow['active'] ?? 0) !== 1 || !in_array($dbRole, ['student', 'parent'], true)) {
+        unset($_SESSION['mosaic_sp_user'], $_SESSION['mosaic_sp_role']);
+        $spUser = null;
+        $spRole = '';
+    } else {
+        $spRole = $dbRole;
+    }
 }
 
 $linkedStudents = [];
@@ -111,7 +113,7 @@ if ($spUser !== null) {
         $sStmt = $db->prepare(
             "SELECT * FROM `mosaic_students` WHERE LOWER(`username`) = :u AND `active` = 1"
         );
-        $sStmt->execute([':u' => strtolower((string) $spUser)]);
+        $sStmt->execute([':u' => $spUser]);
         $linkedStudents = $sStmt->fetchAll();
 
         $cbStmt = $db->query(
@@ -128,7 +130,7 @@ if ($spUser !== null) {
              WHERE LOWER(ps.parent_username) = :pu AND s.active = 1
              ORDER BY s.display_name ASC"
         );
-        $pStmt->execute([':pu' => strtolower((string) $spUser)]);
+        $pStmt->execute([':pu' => $spUser]);
         $linkedStudents = $pStmt->fetchAll();
 
         $cbStmt = $db->query(
@@ -224,7 +226,7 @@ if (!empty($a11y['reduced_motion'])) {
         <li><a href="portal_insights.php">Barrierefreiheit</a></li>
         <li><a href="teachers.php">Lehrer-Portal</a></li>
         <?php if ($spUser !== null): ?>
-          <li><a class="nav-pill" href="student_parent.php?logout=1">Logout (<?= sph((string) $spUser) ?>)</a></li>
+          <li><a class="nav-pill" href="student_parent.php?logout=1">Logout (<?= sph($spUser) ?>)</a></li>
         <?php endif; ?>
       </ul>
     </nav>
@@ -238,7 +240,7 @@ if (!empty($a11y['reduced_motion'])) {
 
   <?php if ($spUser === null): ?>
     <div class="surface" style="max-width:440px; margin:40px auto;">
-      <span class="tag"><?= $spRole === 'parent' ? 'Elternbereich' : 'Schüler- &amp; Elternbereich' ?></span>
+      <span class="tag">Schüler- &amp; Elternbereich</span>
       <h1 style="margin:10px 0 6px; font-size:1.35rem; color:var(--mosaic-plum);">Anmeldung für Schüler*innen &amp; Eltern</h1>
       <p style="margin:0 0 16px; color:var(--mosaic-muted); font-size:0.92rem;">
         Melde dich mit deinem Schüler-Account (<code>student</code>) oder Eltern-Account (<code>parent</code>) an.
@@ -263,7 +265,7 @@ if (!empty($a11y['reduced_motion'])) {
     <section class="section">
       <div class="section-head">
         <h2><?= $spRole === 'parent' ? 'Zugeordnete Kinder / Profile' : 'Mein Safe-Space-Profil' ?></h2>
-        <p>Angemeldet als <strong><?= sph((string) $spUser) ?></strong> (Rolle: <code><?= sph($spRole) ?></code>).</p>
+        <p>Angemeldet als <strong><?= sph($spUser) ?></strong> (Rolle: <code><?= sph($spRole) ?></code>).</p>
       </div>
 
       <div class="surface">

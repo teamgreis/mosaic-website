@@ -2,6 +2,8 @@
 declare(strict_types=1);
 
 require_once __DIR__ . '/db_config.php';
+mosaicSendSecurityHeaders();
+
 if (!ensureMosaicConfiguredOrRenderSetup()) {
     exit;
 }
@@ -17,11 +19,16 @@ function resolveSafeDisplayImage(string $rawPath): ?string
     if ($p === '') {
         return null;
     }
-    if (preg_match('#^(https?:)?//#i', $p) || str_contains($p, '..')) {
+    if (preg_match('/[\x00-\x1F\x7F]/', $p) || preg_match('#^(https?:)?//#i', $p) || str_contains($p, '..') || str_contains($p, '\\')) {
         return null;
     }
     $clean = ltrim($p, '/');
-    if ($clean === '' || !is_file(__DIR__ . '/' . $clean)) {
+    if ($clean === '') {
+        return null;
+    }
+    $baseReal = realpath(__DIR__);
+    $fullReal = realpath(__DIR__ . '/' . $clean);
+    if ($baseReal === false || $fullReal === false || !str_starts_with($fullReal, $baseReal . DIRECTORY_SEPARATOR) || !is_file($fullReal)) {
         return null;
     }
     return $clean;

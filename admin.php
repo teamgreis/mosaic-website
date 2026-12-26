@@ -1,17 +1,9 @@
 <?php
 declare(strict_types=1);
 
-session_set_cookie_params([
-    'lifetime' => 0,
-    'path' => '/',
-    'httponly' => true,
-    'samesite' => 'Lax',
-    'secure' => (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
-        || (($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '') === 'https'),
-]);
-session_start();
-
 require_once __DIR__ . '/db_config.php';
+mosaicStartSession();
+
 if (!ensureMosaicConfiguredOrRenderSetup()) {
     exit;
 }
@@ -76,6 +68,20 @@ function parseLinesToItems(string $raw): array
     return $items;
 }
 
+function isValidIsoDate(string $d): bool
+{
+    if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $d)) {
+        return false;
+    }
+    [$y, $m, $day] = array_map('intval', explode('-', $d));
+    return checkdate($m, $day, $y);
+}
+
+function isValidId(string $id): bool
+{
+    return (bool) preg_match('/^[a-zA-Z0-9_-]{1,40}$/', $id);
+}
+
 $db = mosaicDb();
 $notices = [];
 $errors = [];
@@ -85,6 +91,18 @@ if (isset($_GET['logout'])) {
         mosaicWriteAuditLog($db, (string) $_SESSION['mosaic_db_user'], 'auth.logout', 'session', '', 'Admin-Logout');
     }
     $_SESSION = [];
+    if (ini_get('session.use_cookies')) {
+        $params = session_get_cookie_params();
+        setcookie(
+            session_name(),
+            '',
+            time() - 42000,
+            $params['path'],
+            $params['domain'],
+            (bool) $params['secure'],
+            (bool) $params['httponly']
+        );
+    }
     session_destroy();
     header('Location: admin.php');
     exit;
@@ -108,30 +126,54 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'login
     }
 }
 
-$currentUser = $_SESSION['mosaic_db_user'] ?? null;
+$currentUser = isset($_SESSION['mosaic_db_user']) && is_string($_SESSION['mosaic_db_user']) && $_SESSION['mosaic_db_user'] !== ''
+    ? strtolower(trim($_SESSION['mosaic_db_user']))
+    : null;
+
+if ($currentUser !== null) {
+    $uChk = $db->prepare("SELECT `active` FROM `mosaic_users` WHERE LOWER(`username`) = :u LIMIT 1");
+    $uChk->execute([':u' => $currentUser]);
+    if ((int) $uChk->fetchColumn() !== 1) {
+        unset($_SESSION['mosaic_db_user']);
+        $currentUser = null;
+    }
+}
+
+$canManageSystem = $currentUser !== null && mosaicHasPermission($db, $currentUser, 'system.manage');
+$canManageTeam = $currentUser !== null && mosaicHasPermission($db, $currentUser, 'team.manage');
 
 if ($currentUser !== null && ($_GET['export'] ?? '') === 'json') {
-    $snapshot = [
-        'exported_at' => date('c'),
-        'schema_version' => mosaicGetSchemaVersion($db),
-        'meta' => $db->query("SELECT `meta_key`, `meta_value` FROM `mosaic_meta`")->fetchAll(),
-        'events' => $db->query("SELECT * FROM `mosaic_events`")->fetchAll(),
-        'blocks' => $db->query("SELECT * FROM `mosaic_blocks`")->fetchAll(),
-        'break_duty' => $db->query("SELECT * FROM `mosaic_break_duty`")->fetchAll(),
-        'slides' => $db->query("SELECT * FROM `mosaic_slides`")->fetchAll(),
-        'students' => $db->query("SELECT * FROM `mosaic_students`")->fetchAll(),
-        'parent_students' => $db->query("SELECT * FROM `mosaic_parent_students`")->fetchAll(),
-        'classbook_entries' => $db->query("SELECT * FROM `mosaic_classbook_entries`")->fetchAll(),
-        'tasks' => $db->query("SELECT * FROM `mosaic_tasks`")->fetchAll(),
-        'resources' => $db->query("SELECT * FROM `mosaic_resources`")->fetchAll(),
-        'rooms' => $db->query("SELECT * FROM `mosaic_rooms`")->fetchAll(),
-        'room_bookings' => $db->query("SELECT * FROM `mosaic_room_bookings`")->fetchAll(),
-    ];
-    mosaicWriteAuditLog($db, (string) $currentUser, 'system.export_json', 'snapshot', '', 'JSON-Backup exportiert');
-    header('Content-Type: application/json; charset=utf-8');
-    header('Content-Disposition: attachment; filename="mosaic-backup-' . date('Y-m-d-His') . '.json"');
-    echo json_encode($snapshot, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE);
-    exit;
+    if (!$canManageSystem) {
+        http_response_code(403);
+        $errors[] = 'Keine Berechtigung für den JSON-Export (system.manage erforderlich).';
+    } else {
+        $exportTables = [
+            'meta' => "SELECT `meta_key`, `meta_value` FROM `mosaic_meta`",
+            'events' => "SELECT * FROM `mosaic_events`",
+            'blocks' => "SELECT * FROM `mosaic_blocks`",
+            'break_duty' => "SELECT * FROM `mosaic_break_duty`",
+            'slides' => "SELECT * FROM `mosaic_slides`",
+            'students' => "SELECT * FROM `mosaic_students`",
+            'parent_students' => "SELECT * FROM `mosaic_parent_students`",
+            'classbook_entries' => "SELECT * FROM `mosaic_classbook_entries`",
+            'tasks' => "SELECT * FROM `mosaic_tasks`",
+            'resources' => "SELECT * FROM `mosaic_resources`",
+            'rooms' => "SELECT * FROM `mosaic_rooms`",
+            'room_bookings' => "SELECT * FROM `mosaic_room_bookings`",
+        ];
+        $snapshot = [
+            'exported_at' => date('c'),
+            'schema_version' => mosaicGetSchemaVersion($db),
+        ];
+        foreach ($exportTables as $key => $sql) {
+            $snapshot[$key] = $db->query($sql)->fetchAll();
+        }
+        mosaicWriteAuditLog($db, $currentUser, 'system.export_json', 'snapshot', '', 'JSON-Backup exportiert');
+        header('Content-Type: application/json; charset=utf-8');
+        header('Content-Disposition: attachment; filename="mosaic-backup-' . date('Y-m-d-His') . '.json"');
+        echo json_encode($snapshot, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE);
+        exit;
+    }
 }
 
 $activeTab = $_GET['tab'] ?? 'calendar';
@@ -161,24 +203,35 @@ if ($currentUser !== null && $_SERVER['REQUEST_METHOD'] === 'POST') {
     } else {
         try {
             if ($action === 'save_announcement') {
-                setMeta('announcement', [
-                    'enabled' => !empty($_POST['ann_enabled']),
-                    'level' => in_array($_POST['ann_level'] ?? '', ['info', 'warning', 'urgent'], true) ? $_POST['ann_level'] : 'info',
-                    'title' => trim((string) ($_POST['ann_title'] ?? '')),
-                    'text' => trim((string) ($_POST['ann_text'] ?? '')),
-                    'cta_label' => trim((string) ($_POST['ann_cta_label'] ?? '')),
-                    'cta_url' => trim((string) ($_POST['ann_cta_url'] ?? '')),
-                ]);
-                mosaicWriteAuditLog($db, (string) $currentUser, 'announcement.save', 'meta', 'announcement', 'Sonderankündigung gespeichert');
-                $notices[] = 'Sonderankündigung gespeichert.';
+                if (!$canManageSystem) {
+                    $errors[] = 'Keine Berechtigung zum Ändern der Sonderankündigung.';
+                } else {
+                    setMeta('announcement', [
+                        'enabled' => !empty($_POST['ann_enabled']),
+                        'level' => in_array($_POST['ann_level'] ?? '', ['info', 'warning', 'urgent'], true) ? $_POST['ann_level'] : 'info',
+                        'title' => trim((string) ($_POST['ann_title'] ?? '')),
+                        'text' => trim((string) ($_POST['ann_text'] ?? '')),
+                        'cta_label' => trim((string) ($_POST['ann_cta_label'] ?? '')),
+                        'cta_url' => trim((string) ($_POST['ann_cta_url'] ?? '')),
+                    ]);
+                    mosaicWriteAuditLog($db, $currentUser, 'announcement.save', 'meta', 'announcement', 'Sonderankündigung gespeichert');
+                    $notices[] = 'Sonderankündigung gespeichert.';
+                }
             } elseif ($action === 'save_event') {
                 $id = trim((string) ($_POST['event_id'] ?? ''));
                 $title = trim((string) ($_POST['ev_title'] ?? ''));
                 $date = trim((string) ($_POST['ev_date'] ?? ''));
-                if ($title === '' || $date === '') {
-                    $errors[] = 'Titel und Datum sind Pflichtfelder.';
+                $isUpdate = ($id !== '');
+
+                if ($isUpdate && !mosaicHasPermission($db, $currentUser, 'calendar.edit')) {
+                    $errors[] = 'Keine Berechtigung zum Bearbeiten von Terminen.';
+                } elseif (!$isUpdate && !mosaicHasPermission($db, $currentUser, 'calendar.create')) {
+                    $errors[] = 'Keine Berechtigung zum Anlegen von Terminen.';
+                } elseif ($title === '' || !isValidIsoDate($date)) {
+                    $errors[] = 'Bitte einen gültigen Titel und ein gültiges Datum (JJJJ-MM-TT) angeben.';
+                } elseif ($isUpdate && !isValidId($id)) {
+                    $errors[] = 'Ungültige Termin-ID.';
                 } else {
-                    $isUpdate = ($id !== '');
                     $eventId = $isUpdate ? $id : 'ev_' . bin2hex(random_bytes(5));
                     $stmt = $db->prepare(
                         "INSERT INTO `mosaic_events` (`id`, `title`, `event_date`, `start_time`, `end_time`, `location`, `category`, `description`)
@@ -202,20 +255,28 @@ if ($currentUser !== null && $_SERVER['REQUEST_METHOD'] === 'POST') {
                         ':cat' => trim((string) ($_POST['ev_category'] ?? 'Offener Treff')) ?: 'Offener Treff',
                         ':desc' => trim((string) ($_POST['ev_description'] ?? '')),
                     ]);
-                    mosaicWriteAuditLog($db, (string) $currentUser, $isUpdate ? 'event.update' : 'event.create', 'event', $eventId, $title);
+                    mosaicWriteAuditLog($db, $currentUser, $isUpdate ? 'event.update' : 'event.create', 'event', $eventId, $title);
                     $notices[] = $isUpdate ? 'Termin aktualisiert.' : 'Termin gespeichert.';
                 }
             } elseif ($action === 'delete_event') {
                 $delId = (string) ($_POST['event_id'] ?? '');
-                $stmt = $db->prepare("DELETE FROM `mosaic_events` WHERE `id` = :id");
-                $stmt->execute([':id' => $delId]);
-                mosaicWriteAuditLog($db, (string) $currentUser, 'event.delete', 'event', $delId, 'Termin gelöscht');
-                $notices[] = 'Termin gelöscht.';
+                if (!mosaicHasPermission($db, $currentUser, 'calendar.delete')) {
+                    $errors[] = 'Keine Berechtigung zum Löschen von Terminen.';
+                } elseif (!isValidId($delId)) {
+                    $errors[] = 'Ungültige Termin-ID.';
+                } else {
+                    $stmt = $db->prepare("DELETE FROM `mosaic_events` WHERE `id` = :id");
+                    $stmt->execute([':id' => $delId]);
+                    mosaicWriteAuditLog($db, $currentUser, 'event.delete', 'event', $delId, 'Termin gelöscht');
+                    $notices[] = 'Termin gelöscht.';
+                }
             } elseif ($action === 'add_duty') {
                 $person = trim((string) ($_POST['person_name'] ?? ''));
                 $dutyDate = trim((string) ($_POST['duty_date'] ?? date('Y-m-d')));
-                if ($person === '' || $dutyDate === '') {
-                    $errors[] = 'Bitte Datum und Name (Lehrkraft / Person) angeben.';
+                if (!$canManageSystem) {
+                    $errors[] = 'Keine Berechtigung zum Pflegen des Pausenplans.';
+                } elseif ($person === '' || !isValidIsoDate($dutyDate)) {
+                    $errors[] = 'Bitte ein gültiges Datum und einen Namen angeben.';
                 } else {
                     $did = 'brk_' . bin2hex(random_bytes(5));
                     $stmt = $db->prepare(
@@ -231,18 +292,26 @@ if ($currentUser !== null && $_SERVER['REQUEST_METHOD'] === 'POST') {
                         ':room' => trim((string) ($_POST['room_or_area'] ?? 'Mosaic-Raum')) ?: 'Mosaic-Raum',
                         ':notes' => trim((string) ($_POST['notes'] ?? '')),
                     ]);
-                    mosaicWriteAuditLog($db, (string) $currentUser, 'duty.create', 'break_duty', $did, $person);
+                    mosaicWriteAuditLog($db, $currentUser, 'duty.create', 'break_duty', $did, $person);
                     $notices[] = 'Pausen-/Lehrer-Eintrag gespeichert.';
                 }
             } elseif ($action === 'delete_duty') {
                 $dutyId = (string) ($_POST['duty_id'] ?? '');
-                $stmt = $db->prepare("DELETE FROM `mosaic_break_duty` WHERE `id` = :id");
-                $stmt->execute([':id' => $dutyId]);
-                mosaicWriteAuditLog($db, (string) $currentUser, 'duty.delete', 'break_duty', $dutyId, 'Pausen-Eintrag entfernt');
-                $notices[] = 'Eintrag entfernt.';
+                if (!$canManageSystem) {
+                    $errors[] = 'Keine Berechtigung zum Löschen von Pausen-Einträgen.';
+                } elseif (!isValidId($dutyId)) {
+                    $errors[] = 'Ungültige Eintrags-ID.';
+                } else {
+                    $stmt = $db->prepare("DELETE FROM `mosaic_break_duty` WHERE `id` = :id");
+                    $stmt->execute([':id' => $dutyId]);
+                    mosaicWriteAuditLog($db, $currentUser, 'duty.delete', 'break_duty', $dutyId, 'Pausen-Eintrag entfernt');
+                    $notices[] = 'Eintrag entfernt.';
+                }
             } elseif ($action === 'add_student') {
                 $displayName = trim((string) ($_POST['display_name'] ?? ''));
-                if ($displayName === '') {
+                if (!mosaicHasPermission($db, $currentUser, 'students.create')) {
+                    $errors[] = 'Keine Berechtigung zum Anlegen von Schülerprofilen.';
+                } elseif ($displayName === '') {
                     $errors[] = 'Bitte einen Namen oder ein Kürzel für den Schülerprofil-Eintrag angeben.';
                 } else {
                     $sid = 'stu_' . bin2hex(random_bytes(5));
@@ -260,14 +329,16 @@ if ($currentUser !== null && $_SERVER['REQUEST_METHOD'] === 'POST') {
                         ':note' => trim((string) ($_POST['support_note'] ?? '')),
                         ':share_p' => !empty($_POST['share_with_parents']) ? 1 : 0,
                     ]);
-                    mosaicWriteAuditLog($db, (string) $currentUser, 'student.create', 'student', $sid, $displayName);
+                    mosaicWriteAuditLog($db, $currentUser, 'student.create', 'student', $sid, $displayName);
                     $notices[] = 'Schülerprofil gespeichert.';
                 }
             } elseif ($action === 'link_parent_student') {
                 $parentUser = strtolower(trim((string) ($_POST['parent_username'] ?? '')));
                 $studentId = trim((string) ($_POST['student_id'] ?? ''));
-                if ($parentUser === '' || $studentId === '') {
-                    $errors[] = 'Bitte Eltern-Account und Schülerprofil auswählen.';
+                if (!mosaicHasPermission($db, $currentUser, 'students.edit')) {
+                    $errors[] = 'Keine Berechtigung zum Verknüpfen von Elternprofilen.';
+                } elseif ($parentUser === '' || !isValidId($studentId)) {
+                    $errors[] = 'Bitte Eltern-Account und gültiges Schülerprofil auswählen.';
                 } else {
                     $stmt = $db->prepare(
                         "INSERT IGNORE INTO `mosaic_parent_students` (`parent_username`, `student_id`, `relation_label`)
@@ -278,20 +349,28 @@ if ($currentUser !== null && $_SERVER['REQUEST_METHOD'] === 'POST') {
                         ':sid' => $studentId,
                         ':rel' => trim((string) ($_POST['relation_label'] ?? 'Erziehungsberechtigte/r')) ?: 'Erziehungsberechtigte/r',
                     ]);
-                    mosaicWriteAuditLog($db, (string) $currentUser, 'parent_student.link', 'student', $studentId, $parentUser);
+                    mosaicWriteAuditLog($db, $currentUser, 'parent_student.link', 'student', $studentId, $parentUser);
                     $notices[] = 'Eltern-Zuordnung gespeichert.';
                 }
             } elseif ($action === 'delete_student') {
                 $sid = (string) ($_POST['student_id'] ?? '');
-                $db->prepare("DELETE FROM `mosaic_parent_students` WHERE `student_id` = :id")->execute([':id' => $sid]);
-                $db->prepare("DELETE FROM `mosaic_students` WHERE `id` = :id")->execute([':id' => $sid]);
-                mosaicWriteAuditLog($db, (string) $currentUser, 'student.delete', 'student', $sid, 'Schülerprofil entfernt');
-                $notices[] = 'Schülerprofil entfernt.';
+                if (!mosaicHasPermission($db, $currentUser, 'students.edit')) {
+                    $errors[] = 'Keine Berechtigung zum Löschen von Schülerprofilen.';
+                } elseif (!isValidId($sid)) {
+                    $errors[] = 'Ungültige Schüler-ID.';
+                } else {
+                    $db->prepare("DELETE FROM `mosaic_parent_students` WHERE `student_id` = :id")->execute([':id' => $sid]);
+                    $db->prepare("DELETE FROM `mosaic_students` WHERE `id` = :id")->execute([':id' => $sid]);
+                    mosaicWriteAuditLog($db, $currentUser, 'student.delete', 'student', $sid, 'Schülerprofil entfernt');
+                    $notices[] = 'Schülerprofil entfernt.';
+                }
             } elseif ($action === 'add_classbook') {
                 $topic = trim((string) ($_POST['topic_summary'] ?? ''));
                 $entryDate = trim((string) ($_POST['entry_date'] ?? date('Y-m-d')));
-                if ($topic === '' || $entryDate === '') {
-                    $errors[] = 'Bitte Datum und Thema für den Klassenbuch-Eintrag angeben.';
+                if (!mosaicHasPermission($db, $currentUser, 'classbook.create')) {
+                    $errors[] = 'Keine Berechtigung zum Anlegen von Klassenbuch-Einträgen.';
+                } elseif ($topic === '' || !isValidIsoDate($entryDate)) {
+                    $errors[] = 'Bitte ein gültiges Datum und ein Thema für den Klassenbuch-Eintrag angeben.';
                 } else {
                     $cbId = 'cb_' . bin2hex(random_bytes(5));
                     $attendees = array_values(array_filter(array_map(
@@ -311,7 +390,7 @@ if ($currentUser !== null && $_SERVER['REQUEST_METHOD'] === 'POST') {
                         ':slot' => trim((string) ($_POST['slot_label'] ?? '1. Pause')) ?: '1. Pause',
                         ':grp' => trim((string) ($_POST['group_or_class'] ?? 'Safe Space')) ?: 'Safe Space',
                         ':room' => trim((string) ($_POST['room_label'] ?? 'Mosaic-Raum')) ?: 'Mosaic-Raum',
-                        ':auth' => (string) $currentUser,
+                        ':auth' => $currentUser,
                         ':mood' => trim((string) ($_POST['mood_tag'] ?? 'Ruhig & offen')) ?: 'Ruhig & offen',
                         ':topic' => $topic,
                         ':notes' => trim((string) ($_POST['notes'] ?? '')),
@@ -320,21 +399,29 @@ if ($currentUser !== null && $_SERVER['REQUEST_METHOD'] === 'POST') {
                         ':vis_s' => !empty($_POST['visible_to_students']) ? 1 : 0,
                         ':vis_p' => !empty($_POST['visible_to_parents']) ? 1 : 0,
                     ]);
-                    mosaicWriteAuditLog($db, (string) $currentUser, 'classbook.create', 'classbook', $cbId, $topic);
+                    mosaicWriteAuditLog($db, $currentUser, 'classbook.create', 'classbook', $cbId, $topic);
                     $notices[] = 'Safe-Space-Klassenbuch-Eintrag gespeichert.';
                 }
             } elseif ($action === 'delete_classbook') {
                 $cbDel = (string) ($_POST['entry_id'] ?? '');
-                $stmt = $db->prepare("DELETE FROM `mosaic_classbook_entries` WHERE `id` = :id");
-                $stmt->execute([':id' => $cbDel]);
-                mosaicWriteAuditLog($db, (string) $currentUser, 'classbook.delete', 'classbook', $cbDel, 'Klassenbuch-Eintrag gelöscht');
-                $notices[] = 'Klassenbuch-Eintrag gelöscht.';
+                if (!mosaicHasPermission($db, $currentUser, 'classbook.edit')) {
+                    $errors[] = 'Keine Berechtigung zum Löschen von Klassenbuch-Einträgen.';
+                } elseif (!isValidId($cbDel)) {
+                    $errors[] = 'Ungültige Eintrags-ID.';
+                } else {
+                    $stmt = $db->prepare("DELETE FROM `mosaic_classbook_entries` WHERE `id` = :id");
+                    $stmt->execute([':id' => $cbDel]);
+                    mosaicWriteAuditLog($db, $currentUser, 'classbook.delete', 'classbook', $cbDel, 'Klassenbuch-Eintrag gelöscht');
+                    $notices[] = 'Klassenbuch-Eintrag gelöscht.';
+                }
             } elseif ($action === 'add_slide') {
-                $maxOrd = (int) $db->query("SELECT COALESCE(MAX(`sort_order`), 0) FROM `mosaic_slides`")->fetchColumn();
                 $title = trim((string) ($_POST['slide_title'] ?? ''));
-                if ($title === '') {
+                if (!$canManageSystem) {
+                    $errors[] = 'Keine Berechtigung zum Verwalten der Monitor-Folien.';
+                } elseif ($title === '') {
                     $errors[] = 'Bitte einen Titel für die Monitor-Folie angeben.';
                 } else {
+                    $maxOrd = (int) $db->query("SELECT COALESCE(MAX(`sort_order`), 0) FROM `mosaic_slides`")->fetchColumn();
                     $sldId = 'sld_' . bin2hex(random_bytes(4));
                     $dur = max(4, min(120, (int) ($_POST['slide_duration'] ?? 12)));
                     $aud = in_array($_POST['slide_audience'] ?? 'both', ['both', 'public', 'teachers'], true)
@@ -354,151 +441,199 @@ if ($currentUser !== null && $_SERVER['REQUEST_METHOD'] === 'POST') {
                         ':dur' => $dur,
                         ':aud' => $aud,
                     ]);
-                    mosaicWriteAuditLog($db, (string) $currentUser, 'slide.create', 'slide', $sldId, $title);
+                    mosaicWriteAuditLog($db, $currentUser, 'slide.create', 'slide', $sldId, $title);
                     $notices[] = 'Monitor-Folie hinzugefügt.';
                 }
             } elseif ($action === 'toggle_slide') {
                 $sid = (string) ($_POST['slide_id'] ?? '');
-                $stmt = $db->prepare("UPDATE `mosaic_slides` SET `visible` = IF(`visible` = 1, 0, 1) WHERE `id` = :id");
-                $stmt->execute([':id' => $sid]);
-                mosaicWriteAuditLog($db, (string) $currentUser, 'slide.toggle', 'slide', $sid, 'Folie umgeschaltet');
-                $notices[] = 'Sichtbarkeit der Folie geändert.';
+                if (!$canManageSystem) {
+                    $errors[] = 'Keine Berechtigung zum Umschalten von Monitor-Folien.';
+                } elseif (!isValidId($sid)) {
+                    $errors[] = 'Ungültige Folien-ID.';
+                } else {
+                    $stmt = $db->prepare("UPDATE `mosaic_slides` SET `visible` = IF(`visible` = 1, 0, 1) WHERE `id` = :id");
+                    $stmt->execute([':id' => $sid]);
+                    mosaicWriteAuditLog($db, $currentUser, 'slide.toggle', 'slide', $sid, 'Folie umgeschaltet');
+                    $notices[] = 'Sichtbarkeit der Folie geändert.';
+                }
             } elseif ($action === 'delete_slide') {
                 $sid = (string) ($_POST['slide_id'] ?? '');
-                $stmt = $db->prepare("DELETE FROM `mosaic_slides` WHERE `id` = :id");
-                $stmt->execute([':id' => $sid]);
-                mosaicWriteAuditLog($db, (string) $currentUser, 'slide.delete', 'slide', $sid, 'Folie gelöscht');
-                $notices[] = 'Monitor-Folie gelöscht.';
+                if (!$canManageSystem) {
+                    $errors[] = 'Keine Berechtigung zum Löschen von Monitor-Folien.';
+                } elseif (!isValidId($sid)) {
+                    $errors[] = 'Ungültige Folien-ID.';
+                } else {
+                    $stmt = $db->prepare("DELETE FROM `mosaic_slides` WHERE `id` = :id");
+                    $stmt->execute([':id' => $sid]);
+                    mosaicWriteAuditLog($db, $currentUser, 'slide.delete', 'slide', $sid, 'Folie gelöscht');
+                    $notices[] = 'Monitor-Folie gelöscht.';
+                }
             } elseif ($action === 'add_block') {
-                $maxOrd = (int) $db->query("SELECT COALESCE(MAX(`sort_order`), 0) FROM `mosaic_blocks`")->fetchColumn();
-                $blkId = 'blk_' . bin2hex(random_bytes(4));
-                $bType = in_array($_POST['block_type'] ?? '', ['text', 'cards', 'faq'], true) ? $_POST['block_type'] : 'text';
-                $items = ($bType !== 'text') ? parseLinesToItems((string) ($_POST['block_items_raw'] ?? '')) : [];
-                $stmt = $db->prepare(
-                    "INSERT INTO `mosaic_blocks` (`id`, `sort_order`, `block_type`, `title`, `subtitle`, `body`, `items_json`, `visible`)
-                     VALUES (:id, :ord, :type, :title, :sub, :body, :items, 1)"
-                );
-                $stmt->execute([
-                    ':id' => $blkId,
-                    ':ord' => $maxOrd + 1,
-                    ':type' => $bType,
-                    ':title' => trim((string) ($_POST['block_title'] ?? 'Neuer Abschnitt')) ?: 'Neuer Abschnitt',
-                    ':sub' => trim((string) ($_POST['block_subtitle'] ?? '')),
-                    ':body' => trim((string) ($_POST['block_body'] ?? '')),
-                    ':items' => json_encode($items, JSON_UNESCAPED_UNICODE),
-                ]);
-                mosaicWriteAuditLog($db, (string) $currentUser, 'block.create', 'block', $blkId, $bType);
-                $notices[] = 'Baukasten-Block hinzugefügt.';
+                if (!$canManageSystem) {
+                    $errors[] = 'Keine Berechtigung zum Anlegen von Baukasten-Blöcken.';
+                } else {
+                    $maxOrd = (int) $db->query("SELECT COALESCE(MAX(`sort_order`), 0) FROM `mosaic_blocks`")->fetchColumn();
+                    $blkId = 'blk_' . bin2hex(random_bytes(4));
+                    $bType = in_array($_POST['block_type'] ?? '', ['text', 'cards', 'faq'], true) ? $_POST['block_type'] : 'text';
+                    $items = ($bType !== 'text') ? parseLinesToItems((string) ($_POST['block_items_raw'] ?? '')) : [];
+                    $stmt = $db->prepare(
+                        "INSERT INTO `mosaic_blocks` (`id`, `sort_order`, `block_type`, `title`, `subtitle`, `body`, `items_json`, `visible`)
+                         VALUES (:id, :ord, :type, :title, :sub, :body, :items, 1)"
+                    );
+                    $stmt->execute([
+                        ':id' => $blkId,
+                        ':ord' => $maxOrd + 1,
+                        ':type' => $bType,
+                        ':title' => trim((string) ($_POST['block_title'] ?? 'Neuer Abschnitt')) ?: 'Neuer Abschnitt',
+                        ':sub' => trim((string) ($_POST['block_subtitle'] ?? '')),
+                        ':body' => trim((string) ($_POST['block_body'] ?? '')),
+                        ':items' => json_encode($items, JSON_UNESCAPED_UNICODE),
+                    ]);
+                    mosaicWriteAuditLog($db, $currentUser, 'block.create', 'block', $blkId, $bType);
+                    $notices[] = 'Baukasten-Block hinzugefügt.';
+                }
             } elseif ($action === 'update_block') {
                 $id = (string) ($_POST['block_id'] ?? '');
-                $curStmt = $db->prepare("SELECT `block_type`, `items_json` FROM `mosaic_blocks` WHERE `id` = :id LIMIT 1");
-                $curStmt->execute([':id' => $id]);
-                $cur = $curStmt->fetch();
-                if ($cur) {
-                    $itemsJson = isset($_POST['blk_items_raw'])
-                        ? json_encode(parseLinesToItems((string) $_POST['blk_items_raw']), JSON_UNESCAPED_UNICODE)
-                        : (string) $cur['items_json'];
+                if (!$canManageSystem) {
+                    $errors[] = 'Keine Berechtigung zum Bearbeiten von Baukasten-Blöcken.';
+                } elseif (!isValidId($id)) {
+                    $errors[] = 'Ungültige Block-ID.';
+                } else {
+                    $curStmt = $db->prepare("SELECT `block_type`, `items_json` FROM `mosaic_blocks` WHERE `id` = :id LIMIT 1");
+                    $curStmt->execute([':id' => $id]);
+                    $cur = $curStmt->fetch();
+                    if ($cur) {
+                        $itemsJson = isset($_POST['blk_items_raw'])
+                            ? json_encode(parseLinesToItems((string) $_POST['blk_items_raw']), JSON_UNESCAPED_UNICODE)
+                            : (string) $cur['items_json'];
 
-                    $upd = $db->prepare(
-                        "UPDATE `mosaic_blocks`
-                         SET `title` = :title, `subtitle` = :sub, `body` = :body, `items_json` = :items, `visible` = :vis
-                         WHERE `id` = :id"
-                    );
-                    $upd->execute([
-                        ':id' => $id,
-                        ':title' => trim((string) ($_POST['blk_title'] ?? '')),
-                        ':sub' => trim((string) ($_POST['blk_subtitle'] ?? '')),
-                        ':body' => trim((string) ($_POST['blk_body'] ?? '')),
-                        ':items' => $itemsJson,
-                        ':vis' => !empty($_POST['blk_visible']) ? 1 : 0,
-                    ]);
-                    mosaicWriteAuditLog($db, (string) $currentUser, 'block.update', 'block', $id, 'Block aktualisiert');
-                    $notices[] = 'Block aktualisiert.';
+                        $upd = $db->prepare(
+                            "UPDATE `mosaic_blocks`
+                             SET `title` = :title, `subtitle` = :sub, `body` = :body, `items_json` = :items, `visible` = :vis
+                             WHERE `id` = :id"
+                        );
+                        $upd->execute([
+                            ':id' => $id,
+                            ':title' => trim((string) ($_POST['blk_title'] ?? '')),
+                            ':sub' => trim((string) ($_POST['blk_subtitle'] ?? '')),
+                            ':body' => trim((string) ($_POST['blk_body'] ?? '')),
+                            ':items' => $itemsJson,
+                            ':vis' => !empty($_POST['blk_visible']) ? 1 : 0,
+                        ]);
+                        mosaicWriteAuditLog($db, $currentUser, 'block.update', 'block', $id, 'Block aktualisiert');
+                        $notices[] = 'Block aktualisiert.';
+                    }
                 }
             } elseif ($action === 'move_block') {
                 $id = (string) ($_POST['block_id'] ?? '');
                 $dir = (string) ($_POST['dir'] ?? 'up');
-                $all = $db->query("SELECT `id`, `sort_order` FROM `mosaic_blocks` ORDER BY `sort_order` ASC, `id` ASC")->fetchAll();
-                foreach ($all as $i => $row) {
-                    if ((string) $row['id'] === $id) {
-                        $swap = $dir === 'up' ? $i - 1 : $i + 1;
-                        if (isset($all[$swap])) {
-                            $ordA = (int) $all[$i]['sort_order'];
-                            $ordB = (int) $all[$swap]['sort_order'];
-                            if ($ordA === $ordB) {
-                                $ordA = $i + 1;
-                                $ordB = $swap + 1;
+                if (!$canManageSystem) {
+                    $errors[] = 'Keine Berechtigung zum Sortieren von Blöcken.';
+                } elseif (isValidId($id)) {
+                    $all = $db->query("SELECT `id`, `sort_order` FROM `mosaic_blocks` ORDER BY `sort_order` ASC, `id` ASC")->fetchAll();
+                    foreach ($all as $i => $row) {
+                        if ((string) $row['id'] === $id) {
+                            $swap = $dir === 'up' ? $i - 1 : $i + 1;
+                            if (isset($all[$swap])) {
+                                $ordA = (int) $all[$i]['sort_order'];
+                                $ordB = (int) $all[$swap]['sort_order'];
+                                if ($ordA === $ordB) {
+                                    $ordA = $i + 1;
+                                    $ordB = $swap + 1;
+                                }
+                                $u = $db->prepare("UPDATE `mosaic_blocks` SET `sort_order` = :o WHERE `id` = :id");
+                                $u->execute([':o' => $ordB, ':id' => $all[$i]['id']]);
+                                $u->execute([':o' => $ordA, ':id' => $all[$swap]['id']]);
                             }
-                            $u = $db->prepare("UPDATE `mosaic_blocks` SET `sort_order` = :o WHERE `id` = :id");
-                            $u->execute([':o' => $ordB, ':id' => $all[$i]['id']]);
-                            $u->execute([':o' => $ordA, ':id' => $all[$swap]['id']]);
+                            break;
                         }
-                        break;
                     }
+                    $notices[] = 'Reihenfolge aktualisiert.';
                 }
-                $notices[] = 'Reihenfolge aktualisiert.';
             } elseif ($action === 'delete_block') {
                 $blkDel = (string) ($_POST['block_id'] ?? '');
-                $stmt = $db->prepare("DELETE FROM `mosaic_blocks` WHERE `id` = :id");
-                $stmt->execute([':id' => $blkDel]);
-                mosaicWriteAuditLog($db, (string) $currentUser, 'block.delete', 'block', $blkDel, 'Block entfernt');
-                $notices[] = 'Block entfernt.';
-            } elseif ($action === 'save_settings') {
-                $curSettings = getMeta('settings', []);
-                $p1 = trim((string) ($_POST['accent_primary'] ?? '#6e1d36'));
-                $p2 = trim((string) ($_POST['accent_secondary'] ?? '#36163b'));
-                $curSettings['site_title'] = trim((string) ($_POST['site_title'] ?? 'Mosaic – Safe Space'));
-                $curSettings['school_line'] = trim((string) ($_POST['school_line'] ?? ''));
-                $curSettings['hero_eyebrow'] = trim((string) ($_POST['hero_eyebrow'] ?? ''));
-                $curSettings['hero_title'] = trim((string) ($_POST['hero_title'] ?? ''));
-                $curSettings['hero_lead'] = trim((string) ($_POST['hero_lead'] ?? ''));
-                $curSettings['accent_primary'] = preg_match('/^#[0-9a-fA-F]{6}$/', $p1) ? $p1 : '#6e1d36';
-                $curSettings['accent_secondary'] = preg_match('/^#[0-9a-fA-F]{6}$/', $p2) ? $p2 : '#36163b';
-                $curSettings['legal_note'] = trim((string) ($_POST['legal_note'] ?? ''));
-                setMeta('settings', $curSettings);
-                mosaicWriteAuditLog($db, (string) $currentUser, 'settings.save', 'meta', 'settings', 'Einstellungen gespeichert');
-                $notices[] = 'Einstellungen gespeichert.';
-            } elseif ($action === 'add_user') {
-                $newUser = strtolower(trim((string) ($_POST['new_username'] ?? '')));
-                $newPass = (string) ($_POST['new_password'] ?? '');
-                $allowedRoles = ['admin', 'editor', 'teacher', 'student', 'parent'];
-                $newRole = in_array($_POST['new_role'] ?? '', $allowedRoles, true) ? (string) $_POST['new_role'] : 'editor';
-                if ($newUser === '' || strlen($newPass) < 8) {
-                    $errors[] = 'Benutzername angeben und Passwort mit mindestens 8 Zeichen wählen.';
+                if (!$canManageSystem) {
+                    $errors[] = 'Keine Berechtigung zum Löschen von Blöcken.';
+                } elseif (!isValidId($blkDel)) {
+                    $errors[] = 'Ungültige Block-ID.';
                 } else {
-                    $ins = $db->prepare(
-                        "INSERT INTO `mosaic_users` (`username`, `password_hash`, `role`, `active`)
-                         VALUES (:u, :h, :r, 1)"
-                    );
-                    $ins->execute([
-                        ':u' => $newUser,
-                        ':h' => password_hash($newPass, PASSWORD_DEFAULT),
-                        ':r' => $newRole,
-                    ]);
-                    mosaicWriteAuditLog($db, (string) $currentUser, 'user.create', 'user', $newUser, 'Rolle: ' . $newRole);
-                    $notices[] = 'Account angelegt (' . $newRole . ').';
+                    $stmt = $db->prepare("DELETE FROM `mosaic_blocks` WHERE `id` = :id");
+                    $stmt->execute([':id' => $blkDel]);
+                    mosaicWriteAuditLog($db, $currentUser, 'block.delete', 'block', $blkDel, 'Block entfernt');
+                    $notices[] = 'Block entfernt.';
+                }
+            } elseif ($action === 'save_settings') {
+                if (!$canManageSystem) {
+                    $errors[] = 'Keine Berechtigung zum Ändern der Systemeinstellungen.';
+                } else {
+                    $curSettings = getMeta('settings', []);
+                    $p1 = trim((string) ($_POST['accent_primary'] ?? '#6e1d36'));
+                    $p2 = trim((string) ($_POST['accent_secondary'] ?? '#36163b'));
+                    $curSettings['site_title'] = trim((string) ($_POST['site_title'] ?? 'Mosaic – Safe Space'));
+                    $curSettings['school_line'] = trim((string) ($_POST['school_line'] ?? ''));
+                    $curSettings['hero_eyebrow'] = trim((string) ($_POST['hero_eyebrow'] ?? ''));
+                    $curSettings['hero_title'] = trim((string) ($_POST['hero_title'] ?? ''));
+                    $curSettings['hero_lead'] = trim((string) ($_POST['hero_lead'] ?? ''));
+                    $curSettings['accent_primary'] = preg_match('/^#[0-9a-fA-F]{6}$/', $p1) ? $p1 : '#6e1d36';
+                    $curSettings['accent_secondary'] = preg_match('/^#[0-9a-fA-F]{6}$/', $p2) ? $p2 : '#36163b';
+                    $curSettings['legal_note'] = trim((string) ($_POST['legal_note'] ?? ''));
+                    setMeta('settings', $curSettings);
+                    mosaicWriteAuditLog($db, $currentUser, 'settings.save', 'meta', 'settings', 'Einstellungen gespeichert');
+                    $notices[] = 'Einstellungen gespeichert.';
+                }
+            } elseif ($action === 'add_user') {
+                if (!$canManageTeam) {
+                    $errors[] = 'Keine Berechtigung zum Anlegen von Accounts (team.manage erforderlich).';
+                } else {
+                    $newUser = strtolower(trim((string) ($_POST['new_username'] ?? '')));
+                    $newPass = (string) ($_POST['new_password'] ?? '');
+                    $allowedRoles = ['admin', 'editor', 'teacher', 'student', 'parent'];
+                    $newRole = in_array($_POST['new_role'] ?? '', $allowedRoles, true) ? (string) $_POST['new_role'] : 'editor';
+                    if (!preg_match('/^[a-z0-9_.-]{2,64}$/', $newUser) || strlen($newPass) < 8) {
+                        $errors[] = 'Gültigen Benutzernamen (2–64 Zeichen: a-z, 0-9, _, ., -) und Passwort mit mindestens 8 Zeichen angeben.';
+                    } else {
+                        $ins = $db->prepare(
+                            "INSERT INTO `mosaic_users` (`username`, `password_hash`, `role`, `active`)
+                             VALUES (:u, :h, :r, 1)"
+                        );
+                        $ins->execute([
+                            ':u' => $newUser,
+                            ':h' => password_hash($newPass, PASSWORD_DEFAULT),
+                            ':r' => $newRole,
+                        ]);
+                        mosaicWriteAuditLog($db, $currentUser, 'user.create', 'user', $newUser, 'Rolle: ' . $newRole);
+                        $notices[] = 'Account angelegt (' . $newRole . ').';
+                    }
                 }
             } elseif ($action === 'toggle_user') {
-                $uid = (int) ($_POST['user_id'] ?? 0);
-                $uStmt = $db->prepare("SELECT `id`, `username`, `active` FROM `mosaic_users` WHERE `id` = :id LIMIT 1");
-                $uStmt->execute([':id' => $uid]);
-                $uRow = $uStmt->fetch();
-                if ($uRow) {
-                    if ((string) $uRow['username'] === (string) $currentUser && (int) $uRow['active'] === 1) {
-                        $errors[] = 'Du kannst deinen aktuell eingeloggten Account nicht deaktivieren.';
-                    } else {
-                        $nextActive = ((int) $uRow['active'] === 1) ? 0 : 1;
-                        $upd = $db->prepare("UPDATE `mosaic_users` SET `active` = :a WHERE `id` = :id");
-                        $upd->execute([':a' => $nextActive, ':id' => $uid]);
-                        mosaicWriteAuditLog($db, (string) $currentUser, 'user.toggle', 'user', (string) $uRow['username'], 'Aktiv=' . $nextActive);
-                        $notices[] = 'Account-Status aktualisiert.';
+                if (!$canManageTeam) {
+                    $errors[] = 'Keine Berechtigung zum Ändern von Accounts (team.manage erforderlich).';
+                } else {
+                    $uid = (int) ($_POST['user_id'] ?? 0);
+                    $uStmt = $db->prepare("SELECT `id`, `username`, `active` FROM `mosaic_users` WHERE `id` = :id LIMIT 1");
+                    $uStmt->execute([':id' => $uid]);
+                    $uRow = $uStmt->fetch();
+                    if ($uRow) {
+                        if (strtolower((string) $uRow['username']) === $currentUser && (int) $uRow['active'] === 1) {
+                            $errors[] = 'Du kannst deinen aktuell eingeloggten Account nicht deaktivieren.';
+                        } else {
+                            $nextActive = ((int) $uRow['active'] === 1) ? 0 : 1;
+                            $upd = $db->prepare("UPDATE `mosaic_users` SET `active` = :a WHERE `id` = :id");
+                            $upd->execute([':a' => $nextActive, ':id' => $uid]);
+                            mosaicWriteAuditLog($db, $currentUser, 'user.toggle', 'user', (string) $uRow['username'], 'Aktiv=' . $nextActive);
+                            $notices[] = 'Account-Status aktualisiert.';
+                        }
                     }
                 }
             } elseif ($action === 'run_migrations') {
-                runMosaicMigrations($db);
-                $verAfter = mosaicGetSchemaVersion($db);
-                mosaicWriteAuditLog($db, (string) $currentUser, 'system.migrate', 'schema', (string) $verAfter, 'Migration geprüft');
-                $notices[] = 'Migrationen geprüft (Schema-Version ' . $verAfter . ').';
+                if (!$canManageSystem) {
+                    $errors[] = 'Keine Berechtigung zum Ausführen von Migrationen (system.manage erforderlich).';
+                } else {
+                    runMosaicMigrations($db);
+                    $verAfter = mosaicGetSchemaVersion($db);
+                    mosaicWriteAuditLog($db, $currentUser, 'system.migrate', 'schema', (string) $verAfter, 'Migration geprüft');
+                    $notices[] = 'Migrationen geprüft (Schema-Version ' . $verAfter . ').';
+                }
             }
         } catch (Throwable $ex) {
             $errors[] = 'Datenbankfehler beim Speichern: ' . $ex->getMessage();
@@ -538,7 +673,9 @@ $parentLinks = $db->query(
 )->fetchAll();
 $classbook = $db->query("SELECT * FROM `mosaic_classbook_entries` ORDER BY `entry_date` DESC, `created_at` DESC")->fetchAll();
 $slides = $db->query("SELECT * FROM `mosaic_slides` ORDER BY `sort_order` ASC, `id` ASC")->fetchAll();
-$users = $db->query("SELECT `id`, `username`, `role`, `active`, `created_at` FROM `mosaic_users` ORDER BY `id` ASC")->fetchAll();
+$users = $canManageTeam
+    ? $db->query("SELECT `id`, `username`, `role`, `active`, `created_at` FROM `mosaic_users` ORDER BY `id` ASC")->fetchAll()
+    : [];
 $openTasksCount = (int) $db->query("SELECT COUNT(*) FROM `mosaic_tasks` WHERE `status` != 'done'")->fetchColumn();
 $openSupportCount = (int) $db->query("SELECT COUNT(*) FROM `mosaic_support_requests` WHERE `status` != 'closed'")->fetchColumn();
 $schemaVer = mosaicGetSchemaVersion($db);
@@ -659,7 +796,7 @@ if (!empty($_GET['edit_event'])) {
       <a class="btn btn-outline-light btn-sm" href="student_parent.php" target="_blank" rel="noopener">Schüler &amp; Eltern</a>
       <a class="btn btn-outline-light btn-sm" href="display.php" target="_blank" rel="noopener">Monitor-Board</a>
       <?php if ($currentUser !== null): ?>
-        <span class="btn btn-outline-light btn-sm"><?= h((string) $currentUser) ?></span>
+        <span class="btn btn-outline-light btn-sm"><?= h($currentUser) ?></span>
         <a class="btn btn-outline-light btn-sm" href="?logout=1">Logout</a>
       <?php endif; ?>
     </div>
@@ -1156,7 +1293,7 @@ if (!empty($_GET['edit_event'])) {
       <div class="grid-2">
         <div class="surface">
           <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
-            <h2 style="margin:0; font-size:1.2rem; color:var(--mosaic-plum);"><?= h(date('F Y', $firstTs)) ?></h2>
+            <h2 style="margin:0; font-size:1.2rem; color:var(--mosaic-plum);"><?= h(mosaicFormatMonthYear($firstTs)) ?></h2>
             <div style="display:flex; gap:6px;">
               <a class="btn btn-sm" style="border:1px solid var(--mosaic-line);" href="?tab=calendar&amp;ym=<?= h($prevYm) ?>">←</a>
               <a class="btn btn-sm" style="border:1px solid var(--mosaic-line);" href="?tab=calendar&amp;ym=<?= h(date('Y-m')) ?>">Heute</a>
@@ -1485,60 +1622,66 @@ if (!empty($_GET['edit_event'])) {
       </div>
 
     <?php elseif ($activeTab === 'team'): ?>
-      <div class="grid-2">
+      <?php if (!$canManageTeam): ?>
         <div class="surface">
-          <h2 style="margin:0 0 12px; font-size:1.2rem; color:var(--mosaic-plum);">Neuen Account anlegen</h2>
-          <form method="post">
-            <input type="hidden" name="csrf_token" value="<?= h(csrfToken()) ?>">
-            <input type="hidden" name="tab" value="team">
-            <input type="hidden" name="action" value="add_user">
-
-            <div class="field">
-              <label for="new_username">Benutzername *</label>
-              <input id="new_username" name="new_username" type="text" required>
-            </div>
-            <div class="field">
-              <label for="new_password">Passwort (mind. 8 Zeichen) *</label>
-              <input id="new_password" name="new_password" type="password" required minlength="8" autocomplete="new-password">
-            </div>
-            <div class="field">
-              <label for="new_role">Rolle</label>
-              <select id="new_role" name="new_role">
-                <option value="editor">Editor (Team-Studio)</option>
-                <option value="admin">Admin (Team-Studio)</option>
-                <option value="teacher">Lehrkraft (Lehrer-Portal)</option>
-                <option value="student">Schüler*in (Schüler- &amp; Elternbereich)</option>
-                <option value="parent">Eltern (Schüler- &amp; Elternbereich)</option>
-              </select>
-            </div>
-            <button class="btn" style="background:var(--mosaic-wine); color:#fff;" type="submit">Account anlegen</button>
-          </form>
+          <p style="margin:0; color:var(--mosaic-muted);">Für die Account-Verwaltung wird die Berechtigung <code>team.manage</code> benötigt.</p>
         </div>
+      <?php else: ?>
+        <div class="grid-2">
+          <div class="surface">
+            <h2 style="margin:0 0 12px; font-size:1.2rem; color:var(--mosaic-plum);">Neuen Account anlegen</h2>
+            <form method="post">
+              <input type="hidden" name="csrf_token" value="<?= h(csrfToken()) ?>">
+              <input type="hidden" name="tab" value="team">
+              <input type="hidden" name="action" value="add_user">
 
-        <div class="surface">
-          <h2 style="margin:0 0 12px; font-size:1.2rem; color:var(--mosaic-plum);">Vorhandene Accounts</h2>
-          <?php foreach ($users as $u): ?>
-            <div class="user-row">
-              <div>
-                <strong><?= h((string) $u['username']) ?></strong>
-                <span class="tag" style="margin-left:6px;"><?= h((string) $u['role']) ?></span>
-                <div style="font-size:0.82rem; color:var(--mosaic-muted);">
-                  Status: <?= (int) $u['active'] === 1 ? 'Aktiv' : 'Deaktiviert' ?>
-                </div>
+              <div class="field">
+                <label for="new_username">Benutzername *</label>
+                <input id="new_username" name="new_username" type="text" required>
               </div>
-              <form method="post">
-                <input type="hidden" name="csrf_token" value="<?= h(csrfToken()) ?>">
-                <input type="hidden" name="tab" value="team">
-                <input type="hidden" name="action" value="toggle_user">
-                <input type="hidden" name="user_id" value="<?= (int) $u['id'] ?>">
-                <button class="btn btn-sm" style="border:1px solid var(--mosaic-line);" type="submit">
-                  <?= (int) $u['active'] === 1 ? 'Deaktivieren' : 'Aktivieren' ?>
-                </button>
-              </form>
-            </div>
-          <?php endforeach; ?>
+              <div class="field">
+                <label for="new_password">Passwort (mind. 8 Zeichen) *</label>
+                <input id="new_password" name="new_password" type="password" required minlength="8" autocomplete="new-password">
+              </div>
+              <div class="field">
+                <label for="new_role">Rolle</label>
+                <select id="new_role" name="new_role">
+                  <option value="editor">Editor (Team-Studio)</option>
+                  <option value="admin">Admin (Team-Studio)</option>
+                  <option value="teacher">Lehrkraft (Lehrer-Portal)</option>
+                  <option value="student">Schüler*in (Schüler- &amp; Elternbereich)</option>
+                  <option value="parent">Eltern (Schüler- &amp; Elternbereich)</option>
+                </select>
+              </div>
+              <button class="btn" style="background:var(--mosaic-wine); color:#fff;" type="submit">Account anlegen</button>
+            </form>
+          </div>
+
+          <div class="surface">
+            <h2 style="margin:0 0 12px; font-size:1.2rem; color:var(--mosaic-plum);">Vorhandene Accounts</h2>
+            <?php foreach ($users as $u): ?>
+              <div class="user-row">
+                <div>
+                  <strong><?= h((string) $u['username']) ?></strong>
+                  <span class="tag" style="margin-left:6px;"><?= h((string) $u['role']) ?></span>
+                  <div style="font-size:0.82rem; color:var(--mosaic-muted);">
+                    Status: <?= (int) $u['active'] === 1 ? 'Aktiv' : 'Deaktiviert' ?>
+                  </div>
+                </div>
+                <form method="post">
+                  <input type="hidden" name="csrf_token" value="<?= h(csrfToken()) ?>">
+                  <input type="hidden" name="tab" value="team">
+                  <input type="hidden" name="action" value="toggle_user">
+                  <input type="hidden" name="user_id" value="<?= (int) $u['id'] ?>">
+                  <button class="btn btn-sm" style="border:1px solid var(--mosaic-line);" type="submit">
+                    <?= (int) $u['active'] === 1 ? 'Deaktivieren' : 'Aktivieren' ?>
+                  </button>
+                </form>
+              </div>
+            <?php endforeach; ?>
+          </div>
         </div>
-      </div>
+      <?php endif; ?>
     <?php endif; ?>
   <?php endif; ?>
 </main>

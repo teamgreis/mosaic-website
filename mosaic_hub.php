@@ -1,17 +1,9 @@
 <?php
 declare(strict_types=1);
 
-session_set_cookie_params([
-    'lifetime' => 0,
-    'path' => '/',
-    'httponly' => true,
-    'samesite' => 'Lax',
-    'secure' => (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
-        || (($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '') === 'https'),
-]);
-session_start();
-
 require_once __DIR__ . '/db_config.php';
+mosaicStartSession();
+
 if (!ensureMosaicConfiguredOrRenderSetup()) {
     exit;
 }
@@ -35,11 +27,19 @@ function verifyHubCsrf(): bool
     return is_string($token) && hash_equals(mCsrfToken(), $token);
 }
 
+function isHubValidId(string $id): bool
+{
+    return (bool) preg_match('/^[a-zA-Z0-9_-]{1,40}$/', $id);
+}
+
 $db = mosaicDb();
 $notices = [];
 $errors = [];
 
 if (isset($_GET['logout'])) {
+    if (!empty($_SESSION['mosaic_hub_user'])) {
+        mosaicWriteAuditLog($db, (string) $_SESSION['mosaic_hub_user'], 'auth.hub_logout', 'session', '', 'Logout im Mosaic-Hub');
+    }
     unset($_SESSION['mosaic_hub_user'], $_SESSION['mosaic_hub_role']);
     header('Location: mosaic_hub.php');
     exit;
@@ -67,9 +67,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'hub_l
     }
 }
 
-$hubUser = $_SESSION['mosaic_hub_user'] ?? null;
+$hubUser = isset($_SESSION['mosaic_hub_user']) && is_string($_SESSION['mosaic_hub_user']) && $_SESSION['mosaic_hub_user'] !== ''
+    ? strtolower(trim($_SESSION['mosaic_hub_user']))
+    : null;
 $hubRole = strtolower((string) ($_SESSION['mosaic_hub_role'] ?? ''));
-$isStaff = in_array($hubRole, ['admin', 'editor', 'teacher'], true);
+$isStaff = $hubUser !== null && in_array($hubRole, ['admin', 'editor', 'teacher'], true);
 
 $section = (string) ($_GET['sec'] ?? 'resources');
 $allowedSections = ['resources', 'support', 'tasks', 'messages', 'rooms'];
@@ -84,26 +86,30 @@ if ($hubUser !== null && $_SERVER['REQUEST_METHOD'] === 'POST') {
     } else {
         $action = (string) ($_POST['action'] ?? '');
         try {
-            if ($action === 'add_resource' && $isStaff) {
-                $title = trim((string) ($_POST['res_title'] ?? ''));
-                if ($title === '') {
-                    $errors[] = 'Bitte einen Titel für den Ressourcen-Eintrag angeben.';
+            if ($action === 'add_resource') {
+                if (!$isStaff || !mosaicHasPermission($db, $hubUser, 'system.manage') && !in_array($hubRole, ['admin', 'editor', 'teacher'], true)) {
+                    $errors[] = 'Keine Berechtigung zum Anlegen von Ressourcen.';
                 } else {
-                    $id = 'res_' . bin2hex(random_bytes(5));
-                    $db->prepare(
-                        "INSERT INTO `mosaic_resources` (`id`, `category`, `title`, `summary`, `contact_info`, `audience`, `published`)
-                         VALUES (:id, :cat, :title, :sum, :cnt, :aud, 1)"
-                    )->execute([
-                        ':id' => $id,
-                        ':cat' => trim((string) ($_POST['res_cat'] ?? 'Hilfe & Beratung')) ?: 'Hilfe & Beratung',
-                        ':title' => $title,
-                        ':sum' => trim((string) ($_POST['res_summary'] ?? '')),
-                        ':cnt' => trim((string) ($_POST['res_contact'] ?? '')),
-                        ':aud' => in_array($_POST['res_aud'] ?? 'all', ['all', 'students', 'parents', 'staff'], true)
-                            ? (string) $_POST['res_aud'] : 'all',
-                    ]);
-                    mosaicWriteAuditLog($db, (string) $hubUser, 'resource.create', 'resource', $id, $title);
-                    $notices[] = 'Ressource gespeichert.';
+                    $title = trim((string) ($_POST['res_title'] ?? ''));
+                    if ($title === '') {
+                        $errors[] = 'Bitte einen Titel für den Ressourcen-Eintrag angeben.';
+                    } else {
+                        $id = 'res_' . bin2hex(random_bytes(5));
+                        $db->prepare(
+                            "INSERT INTO `mosaic_resources` (`id`, `category`, `title`, `summary`, `contact_info`, `audience`, `published`)
+                             VALUES (:id, :cat, :title, :sum, :cnt, :aud, 1)"
+                        )->execute([
+                            ':id' => $id,
+                            ':cat' => trim((string) ($_POST['res_cat'] ?? 'Hilfe & Beratung')) ?: 'Hilfe & Beratung',
+                            ':title' => $title,
+                            ':sum' => trim((string) ($_POST['res_summary'] ?? '')),
+                            ':cnt' => trim((string) ($_POST['res_contact'] ?? '')),
+                            ':aud' => in_array($_POST['res_aud'] ?? 'all', ['all', 'students', 'parents', 'staff'], true)
+                                ? (string) $_POST['res_aud'] : 'all',
+                        ]);
+                        mosaicWriteAuditLog($db, $hubUser, 'resource.create', 'resource', $id, $title);
+                        $notices[] = 'Ressource gespeichert.';
+                    }
                 }
             } elseif ($action === 'create_support_request') {
                 $msg = trim((string) ($_POST['sr_message'] ?? ''));
@@ -117,121 +123,152 @@ if ($hubUser !== null && $_SERVER['REQUEST_METHOD'] === 'POST') {
                          VALUES (:id, :req, :anon, :ass, :cat, :msg, 'open')"
                     )->execute([
                         ':id' => $id,
-                        ':req' => $anon === 1 ? null : (string) $hubUser,
+                        ':req' => $anon === 1 ? null : $hubUser,
                         ':anon' => $anon,
                         ':ass' => strtolower(trim((string) ($_POST['sr_assigned'] ?? ''))),
                         ':cat' => trim((string) ($_POST['sr_cat'] ?? 'Vertrauliches Gespräch')) ?: 'Vertrauliches Gespräch',
                         ':msg' => $msg,
                     ]);
-                    mosaicWriteAuditLog($db, (string) $hubUser, 'support.create', 'support_request', $id, 'Anonyme Anfrage: ' . $anon);
+                    mosaicWriteAuditLog($db, $hubUser, 'support.create', 'support_request', $id, 'Anonyme Anfrage: ' . $anon);
                     $notices[] = 'Gesprächsanfrage vertraulich gespeichert.';
                 }
-            } elseif ($action === 'update_support_status' && $isStaff) {
+            } elseif ($action === 'update_support_status') {
                 $srId = (string) ($_POST['sr_id'] ?? '');
-                $nextStatus = in_array($_POST['sr_status'] ?? '', ['open', 'in_progress', 'closed'], true)
-                    ? (string) $_POST['sr_status'] : 'open';
-                $db->prepare(
-                    "UPDATE `mosaic_support_requests` SET `status` = :st WHERE `id` = :id"
-                )->execute([':st' => $nextStatus, ':id' => $srId]);
-                mosaicWriteAuditLog($db, (string) $hubUser, 'support.status', 'support_request', $srId, $nextStatus);
-                $notices[] = 'Status der Gesprächsanfrage aktualisiert.';
-            } elseif ($action === 'add_task' && $isStaff) {
-                $title = trim((string) ($_POST['task_title'] ?? ''));
-                if ($title === '') {
-                    $errors[] = 'Bitte einen Aufgabentitel angeben.';
+                if (!$isStaff || !mosaicHasPermission($db, $hubUser, 'requests.manage_assigned')) {
+                    $errors[] = 'Keine Berechtigung zum Aktualisieren von Gesprächsanfragen.';
+                } elseif (!isHubValidId($srId)) {
+                    $errors[] = 'Ungültige Anfrage-ID.';
                 } else {
-                    $id = 'tsk_' . bin2hex(random_bytes(5));
-                    $due = trim((string) ($_POST['task_due'] ?? ''));
+                    $nextStatus = in_array($_POST['sr_status'] ?? '', ['open', 'in_progress', 'closed'], true)
+                        ? (string) $_POST['sr_status'] : 'open';
                     $db->prepare(
-                        "INSERT INTO `mosaic_tasks` (`id`, `title`, `project_area`, `priority`, `status`, `assignee_user`, `due_date`, `description`)
-                         VALUES (:id, :title, :area, :prio, 'open', :ass, :due, :desc)"
-                    )->execute([
-                        ':id' => $id,
-                        ':title' => $title,
-                        ':area' => trim((string) ($_POST['task_area'] ?? 'Safe Space')) ?: 'Safe Space',
-                        ':prio' => in_array($_POST['task_prio'] ?? 'normal', ['low', 'normal', 'high', 'urgent'], true)
-                            ? (string) $_POST['task_prio'] : 'normal',
-                        ':ass' => strtolower(trim((string) ($_POST['task_assignee'] ?? (string) $hubUser))),
-                        ':due' => $due !== '' ? $due : null,
-                        ':desc' => trim((string) ($_POST['task_desc'] ?? '')),
-                    ]);
-                    $notices[] = 'Aufgabe angelegt.';
+                        "UPDATE `mosaic_support_requests` SET `status` = :st WHERE `id` = :id"
+                    )->execute([':st' => $nextStatus, ':id' => $srId]);
+                    mosaicWriteAuditLog($db, $hubUser, 'support.status', 'support_request', $srId, $nextStatus);
+                    $notices[] = 'Status der Gesprächsanfrage aktualisiert.';
                 }
-            } elseif ($action === 'update_task_status' && $isStaff) {
-                $tid = (string) ($_POST['task_id'] ?? '');
-                $st = in_array($_POST['task_status'] ?? '', ['open', 'in_progress', 'done'], true)
-                    ? (string) $_POST['task_status'] : 'open';
-                $db->prepare("UPDATE `mosaic_tasks` SET `status` = :st WHERE `id` = :id")->execute([':st' => $st, ':id' => $tid]);
-                $notices[] = 'Aufgabenstatus aktualisiert.';
-            } elseif ($action === 'send_message' && $isStaff) {
-                $rec = strtolower(trim((string) ($_POST['msg_to'] ?? '')));
-                $subj = trim((string) ($_POST['msg_subject'] ?? ''));
-                $body = trim((string) ($_POST['msg_body'] ?? ''));
-                if ($rec === '' || $subj === '' || $body === '') {
-                    $errors[] = 'Bitte Empfänger, Betreff und Nachricht ausfüllen.';
+            } elseif ($action === 'add_task') {
+                if (!$isStaff) {
+                    $errors[] = 'Keine Berechtigung zum Anlegen von Aufgaben.';
                 } else {
-                    $id = 'msg_' . bin2hex(random_bytes(5));
-                    $db->prepare(
-                        "INSERT INTO `mosaic_messages` (`id`, `sender_user`, `recipient_user`, `subject`, `body`)
-                         VALUES (:id, :snd, :rec, :subj, :body)"
-                    )->execute([
-                        ':id' => $id,
-                        ':snd' => (string) $hubUser,
-                        ':rec' => $rec,
-                        ':subj' => $subj,
-                        ':body' => $body,
-                    ]);
-                    $notices[] = 'Interne Nachricht gesendet.';
-                }
-            } elseif ($action === 'book_room' && $isStaff) {
-                $roomId = trim((string) ($_POST['room_id'] ?? ''));
-                $bDate = trim((string) ($_POST['booking_date'] ?? date('Y-m-d')));
-                $startT = trim((string) ($_POST['start_time'] ?? '13:15'));
-                $endT = trim((string) ($_POST['end_time'] ?? '14:00'));
-                $purpose = trim((string) ($_POST['purpose'] ?? ''));
-                if ($roomId === '' || $purpose === '') {
-                    $errors[] = 'Bitte Raum und Zweck angeben.';
-                } else {
-                    $confStmt = $db->prepare(
-                        "SELECT COUNT(*) FROM `mosaic_room_bookings`
-                         WHERE `room_id` = :rid AND `booking_date` = :bdate
-                           AND NOT (`end_time` <= :st OR `start_time` >= :et)"
-                    );
-                    $confStmt->execute([':rid' => $roomId, ':bdate' => $bDate, ':st' => $startT, ':et' => $endT]);
-                    if ((int) $confStmt->fetchColumn() > 0) {
-                        $errors[] = 'Konflikt: Für diesen Raum und Zeitraum besteht bereits eine Buchung.';
+                    $title = trim((string) ($_POST['task_title'] ?? ''));
+                    if ($title === '') {
+                        $errors[] = 'Bitte einen Aufgabentitel angeben.';
                     } else {
-                        $id = 'rb_' . bin2hex(random_bytes(5));
+                        $id = 'tsk_' . bin2hex(random_bytes(5));
+                        $due = trim((string) ($_POST['task_due'] ?? ''));
+                        $validDue = ($due !== '' && preg_match('/^\d{4}-\d{2}-\d{2}$/', $due)) ? $due : null;
                         $db->prepare(
-                            "INSERT INTO `mosaic_room_bookings` (`id`, `room_id`, `booking_date`, `start_time`, `end_time`, `purpose`, `booked_by`)
-                             VALUES (:id, :rid, :bdate, :st, :et, :purp, :by)"
+                            "INSERT INTO `mosaic_tasks` (`id`, `title`, `project_area`, `priority`, `status`, `assignee_user`, `due_date`, `description`)
+                             VALUES (:id, :title, :area, :prio, 'open', :ass, :due, :desc)"
                         )->execute([
                             ':id' => $id,
-                            ':rid' => $roomId,
-                            ':bdate' => $bDate,
-                            ':st' => $startT,
-                            ':et' => $endT,
-                            ':purp' => $purpose,
-                            ':by' => (string) $hubUser,
+                            ':title' => $title,
+                            ':area' => trim((string) ($_POST['task_area'] ?? 'Safe Space')) ?: 'Safe Space',
+                            ':prio' => in_array($_POST['task_prio'] ?? 'normal', ['low', 'normal', 'high', 'urgent'], true)
+                                ? (string) $_POST['task_prio'] : 'normal',
+                            ':ass' => strtolower(trim((string) ($_POST['task_assignee'] ?? $hubUser))),
+                            ':due' => $validDue,
+                            ':desc' => trim((string) ($_POST['task_desc'] ?? '')),
                         ]);
-                        $notices[] = 'Raumbuchung eingetragen.';
+                        $notices[] = 'Aufgabe angelegt.';
                     }
                 }
-            } elseif ($action === 'add_room' && $isStaff) {
-                $rName = trim((string) ($_POST['room_name'] ?? ''));
-                if ($rName !== '') {
-                    $id = 'rm_' . bin2hex(random_bytes(4));
-                    $db->prepare(
-                        "INSERT INTO `mosaic_rooms` (`id`, `name`, `location`, `capacity`, `equipment`, `active`)
-                         VALUES (:id, :n, :loc, :cap, :eq, 1)"
-                    )->execute([
-                        ':id' => $id,
-                        ':n' => $rName,
-                        ':loc' => trim((string) ($_POST['room_location'] ?? '')),
-                        ':cap' => max(1, (int) ($_POST['room_capacity'] ?? 10)),
-                        ':eq' => trim((string) ($_POST['room_equipment'] ?? '')),
-                    ]);
-                    $notices[] = 'Raum angelegt.';
+            } elseif ($action === 'update_task_status') {
+                $tid = (string) ($_POST['task_id'] ?? '');
+                if (!$isStaff) {
+                    $errors[] = 'Keine Berechtigung zum Ändern des Aufgabenstatus.';
+                } elseif (!isHubValidId($tid)) {
+                    $errors[] = 'Ungültige Aufgaben-ID.';
+                } else {
+                    $st = in_array($_POST['task_status'] ?? '', ['open', 'in_progress', 'done'], true)
+                        ? (string) $_POST['task_status'] : 'open';
+                    $db->prepare("UPDATE `mosaic_tasks` SET `status` = :st WHERE `id` = :id")->execute([':st' => $st, ':id' => $tid]);
+                    $notices[] = 'Aufgabenstatus aktualisiert.';
+                }
+            } elseif ($action === 'send_message') {
+                if (!$isStaff) {
+                    $errors[] = 'Keine Berechtigung zum Senden interner Mitteilungen.';
+                } else {
+                    $rec = strtolower(trim((string) ($_POST['msg_to'] ?? '')));
+                    $subj = trim((string) ($_POST['msg_subject'] ?? ''));
+                    $body = trim((string) ($_POST['msg_body'] ?? ''));
+                    if ($rec === '' || $subj === '' || $body === '') {
+                        $errors[] = 'Bitte Empfänger, Betreff und Nachricht ausfüllen.';
+                    } else {
+                        $id = 'msg_' . bin2hex(random_bytes(5));
+                        $db->prepare(
+                            "INSERT INTO `mosaic_messages` (`id`, `sender_user`, `recipient_user`, `subject`, `body`)
+                             VALUES (:id, :snd, :rec, :subj, :body)"
+                        )->execute([
+                            ':id' => $id,
+                            ':snd' => $hubUser,
+                            ':rec' => $rec,
+                            ':subj' => $subj,
+                            ':body' => $body,
+                        ]);
+                        $notices[] = 'Interne Nachricht gesendet.';
+                    }
+                }
+            } elseif ($action === 'book_room') {
+                if (!$isStaff) {
+                    $errors[] = 'Keine Berechtigung zum Reservieren von Räumen.';
+                } else {
+                    $roomId = trim((string) ($_POST['room_id'] ?? ''));
+                    $bDate = trim((string) ($_POST['booking_date'] ?? date('Y-m-d')));
+                    $startT = trim((string) ($_POST['start_time'] ?? '13:15'));
+                    $endT = trim((string) ($_POST['end_time'] ?? '14:00'));
+                    $purpose = trim((string) ($_POST['purpose'] ?? ''));
+                    if (!isHubValidId($roomId) || $purpose === '') {
+                        $errors[] = 'Bitte gültigen Raum und Zweck angeben.';
+                    } elseif ($startT !== '' && $endT !== '' && $endT <= $startT) {
+                        $errors[] = 'Die Endzeit muss nach der Startzeit liegen.';
+                    } else {
+                        $confStmt = $db->prepare(
+                            "SELECT COUNT(*) FROM `mosaic_room_bookings`
+                             WHERE `room_id` = :rid AND `booking_date` = :bdate
+                               AND NOT (`end_time` <= :st OR `start_time` >= :et)"
+                        );
+                        $confStmt->execute([':rid' => $roomId, ':bdate' => $bDate, ':st' => $startT, ':et' => $endT]);
+                        if ((int) $confStmt->fetchColumn() > 0) {
+                            $errors[] = 'Konflikt: Für diesen Raum und Zeitraum besteht bereits eine Buchung.';
+                        } else {
+                            $id = 'rb_' . bin2hex(random_bytes(5));
+                            $db->prepare(
+                                "INSERT INTO `mosaic_room_bookings` (`id`, `room_id`, `booking_date`, `start_time`, `end_time`, `purpose`, `booked_by`)
+                                 VALUES (:id, :rid, :bdate, :st, :et, :purp, :by)"
+                            )->execute([
+                                ':id' => $id,
+                                ':rid' => $roomId,
+                                ':bdate' => $bDate,
+                                ':st' => $startT,
+                                ':et' => $endT,
+                                ':purp' => $purpose,
+                                ':by' => $hubUser,
+                            ]);
+                            $notices[] = 'Raumbuchung eingetragen.';
+                        }
+                    }
+                }
+            } elseif ($action === 'add_room') {
+                if (!$isStaff) {
+                    $errors[] = 'Keine Berechtigung zum Anlegen von Räumen.';
+                } else {
+                    $rName = trim((string) ($_POST['room_name'] ?? ''));
+                    if ($rName !== '') {
+                        $id = 'rm_' . bin2hex(random_bytes(4));
+                        $db->prepare(
+                            "INSERT INTO `mosaic_rooms` (`id`, `name`, `location`, `capacity`, `equipment`, `active`)
+                             VALUES (:id, :n, :loc, :cap, :eq, 1)"
+                        )->execute([
+                            ':id' => $id,
+                            ':n' => $rName,
+                            ':loc' => trim((string) ($_POST['room_location'] ?? '')),
+                            ':cap' => max(1, (int) ($_POST['room_capacity'] ?? 10)),
+                            ':eq' => trim((string) ($_POST['room_equipment'] ?? '')),
+                        ]);
+                        $notices[] = 'Raum angelegt.';
+                    }
                 }
             }
         } catch (Throwable $ex) {
@@ -243,7 +280,7 @@ if ($hubUser !== null && $_SERVER['REQUEST_METHOD'] === 'POST') {
 $resources = $db->query("SELECT * FROM `mosaic_resources` WHERE `published` = 1 ORDER BY `category` ASC, `title` ASC")->fetchAll();
 $supportRequests = [];
 if ($hubUser !== null) {
-    if ($isStaff) {
+    if ($isStaff && mosaicHasPermission($db, $hubUser, 'requests.view_assigned')) {
         $supportRequests = $db->query("SELECT * FROM `mosaic_support_requests` ORDER BY `created_at` DESC LIMIT 30")->fetchAll();
     } else {
         $srStmt = $db->prepare(
@@ -252,7 +289,7 @@ if ($hubUser !== null) {
              WHERE `requester_user` = :u
              ORDER BY `created_at` DESC LIMIT 15"
         );
-        $srStmt->execute([':u' => (string) $hubUser]);
+        $srStmt->execute([':u' => $hubUser]);
         $supportRequests = $srStmt->fetchAll();
     }
 }
@@ -261,11 +298,10 @@ $messages = [];
 if ($hubUser !== null && $isStaff) {
     $mStmt = $db->prepare(
         "SELECT * FROM `mosaic_messages`
-         WHERE `recipient_user` = ? OR `sender_user` = ?
+         WHERE `recipient_user` = :u1 OR `sender_user` = :u2
          ORDER BY `created_at` DESC LIMIT 25"
     );
-    $u = (string) $hubUser;
-    $mStmt->execute([$u, $u]);
+    $mStmt->execute([':u1' => $hubUser, ':u2' => $hubUser]);
     $messages = $mStmt->fetchAll();
 }
 $rooms = $db->query("SELECT * FROM `mosaic_rooms` WHERE `active` = 1 ORDER BY `name` ASC")->fetchAll();
@@ -351,7 +387,7 @@ $bookings = $db->query(
         <li><a href="teachers.php">Lehrer-Portal</a></li>
         <li><a class="nav-pill" href="admin.php">Team-Studio</a></li>
         <?php if ($hubUser !== null): ?>
-          <li><a href="mosaic_hub.php?logout=1">Logout (<?= mh((string) $hubUser) ?>)</a></li>
+          <li><a href="mosaic_hub.php?logout=1">Logout (<?= mh($hubUser) ?>)</a></li>
         <?php endif; ?>
       </ul>
     </nav>
@@ -498,7 +534,7 @@ $bookings = $db->query(
 
       <div class="surface">
         <h2 style="margin:0 0 12px; font-size:1.15rem; color:var(--mosaic-plum);">
-          <?= $isStaff ? 'Zugewiesene / aktuelle Anfragen' : 'Meine Anfragen' ?>
+          <?= ($isStaff && mosaicHasPermission($db, $hubUser, 'requests.view_assigned')) ? 'Zugewiesene / aktuelle Anfragen' : 'Meine Anfragen' ?>
         </h2>
         <?php if (empty($supportRequests)): ?>
           <p style="margin:0; color:var(--mosaic-muted);">Keine Anfragen vorhanden.</p>
@@ -512,18 +548,20 @@ $bookings = $db->query(
               <strong><?= mh((string) $sr['topic_category']) ?></strong>
               <?php if ($isStaff && isset($sr['message'])): ?>
                 <p style="margin:6px 0; font-size:0.92rem;"><?= nl2br(mh((string) $sr['message'])) ?></p>
-                <form method="post" style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
-                  <input type="hidden" name="csrf_token" value="<?= mh(mCsrfToken()) ?>">
-                  <input type="hidden" name="sec" value="support">
-                  <input type="hidden" name="action" value="update_support_status">
-                  <input type="hidden" name="sr_id" value="<?= mh((string) $sr['id']) ?>">
-                  <select name="sr_status" style="max-width:200px;">
-                    <option value="open" <?= $sr['status'] === 'open' ? 'selected' : '' ?>>offen</option>
-                    <option value="in_progress" <?= $sr['status'] === 'in_progress' ? 'selected' : '' ?>>in Bearbeitung</option>
-                    <option value="closed" <?= $sr['status'] === 'closed' ? 'selected' : '' ?>>abgeschlossen</option>
-                  </select>
-                  <button class="btn" style="padding:6px 12px; font-size:0.84rem; background:var(--mosaic-wine); color:#fff;" type="submit">Status speichern</button>
-                </form>
+                <?php if (mosaicHasPermission($db, $hubUser, 'requests.manage_assigned')): ?>
+                  <form method="post" style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+                    <input type="hidden" name="csrf_token" value="<?= mh(mCsrfToken()) ?>">
+                    <input type="hidden" name="sec" value="support">
+                    <input type="hidden" name="action" value="update_support_status">
+                    <input type="hidden" name="sr_id" value="<?= mh((string) $sr['id']) ?>">
+                    <select name="sr_status" style="max-width:200px;">
+                      <option value="open" <?= $sr['status'] === 'open' ? 'selected' : '' ?>>offen</option>
+                      <option value="in_progress" <?= $sr['status'] === 'in_progress' ? 'selected' : '' ?>>in Bearbeitung</option>
+                      <option value="closed" <?= $sr['status'] === 'closed' ? 'selected' : '' ?>>abgeschlossen</option>
+                    </select>
+                    <button class="btn" style="padding:6px 12px; font-size:0.84rem; background:var(--mosaic-wine); color:#fff;" type="submit">Status speichern</button>
+                  </form>
+                <?php endif; ?>
               <?php endif; ?>
             </div>
           <?php endforeach; ?>
@@ -561,7 +599,7 @@ $bookings = $db->query(
           <div class="grid-2">
             <div class="h-field">
               <label for="task_assignee">Verantwortlich (Benutzername)</label>
-              <input id="task_assignee" name="task_assignee" type="text" value="<?= mh((string) $hubUser) ?>">
+              <input id="task_assignee" name="task_assignee" type="text" value="<?= mh($hubUser) ?>">
             </div>
             <div class="h-field">
               <label for="task_due">Fällig am</label>
