@@ -100,6 +100,13 @@ if ($hasAnnouncement) {
     $tickerText = ($tTitle !== '' ? $tTitle . ': ' : '') . $tBody;
 }
 
+$tickerParam = $_GET['ticker'] ?? null;
+$initialTickerEnabled = $tickerParam === null ? null : ($tickerParam !== '0' && strtolower((string) $tickerParam) !== 'false');
+
+$tickerSpeedParam = isset($_GET['ticker_speed']) && is_numeric($_GET['ticker_speed'])
+    ? max(6, min(120, (int) $_GET['ticker_speed']))
+    : null;
+
 $audience = strtolower((string) ($_GET['audience'] ?? 'all'));
 if (!in_array($audience, ['all', 'public', 'teachers'], true)) {
     $audience = 'all';
@@ -194,6 +201,7 @@ foreach ($slides as $sl) {
     :root {
       --mosaic-wine: <?= dh($p1) ?>;
       --mosaic-plum: <?= dh($p2) ?>;
+      --ticker-duration: 24s;
     }
     body.kiosk-body {
       position: relative;
@@ -431,7 +439,7 @@ foreach ($slides as $sl) {
       font-size: 1.08rem;
       font-weight: 600;
       color: #ffffff;
-      animation: dbTickerScroll 24s linear infinite;
+      animation: dbTickerScroll var(--ticker-duration, 24s) linear infinite;
     }
     .kiosk-ticker-bar:hover .kiosk-ticker-track {
       animation-play-state: paused;
@@ -443,7 +451,8 @@ foreach ($slides as $sl) {
     .kiosk-footer-meta {
       padding: 10px 0;
     }
-    .chip-link {
+    .chip-link,
+    .chip-select {
       color: #fff;
       text-decoration: none;
       font-size: 0.82rem;
@@ -451,7 +460,16 @@ foreach ($slides as $sl) {
       border-radius: 999px;
       border: 1px solid rgba(255,255,255,0.28);
       white-space: nowrap;
+      background: rgba(0, 0, 0, 0.18);
       transition: background-color 0.16s ease, color 0.16s ease;
+    }
+    .chip-select {
+      cursor: pointer;
+      font-family: inherit;
+    }
+    .chip-select option {
+      background: #1d1026;
+      color: #fff;
     }
     .chip-link.is-active {
       background: #fff;
@@ -521,6 +539,16 @@ foreach ($slides as $sl) {
       <a class="chip-link <?= $audience === 'teachers' ? 'is-active' : '' ?>" href="?audience=teachers&amp;layout=<?= dh($layout) ?>">Lehrer</a>
       <?php if ($layout === 'split'): ?>
         <button id="toggleAutoRotateBtn" class="chip-link" style="background:transparent; cursor:pointer;" type="button">Auto-Rotation: An</button>
+      <?php endif; ?>
+      <?php if ($hasAnnouncement): ?>
+        <button id="toggleTickerBtn" class="chip-link" style="background:transparent; cursor:pointer;" type="button">Lauftext: An</button>
+        <label for="tickerSpeedSelect" class="sr-only" style="position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0,0,0,0);">Lauftext-Geschwindigkeit</label>
+        <select id="tickerSpeedSelect" class="chip-select" title="Lauftext-Geschwindigkeit">
+          <option value="40">Lauftext: Langsam</option>
+          <option value="24" selected>Lauftext: Normal</option>
+          <option value="15">Lauftext: Schneller</option>
+          <option value="9">Lauftext: Sehr schnell</option>
+        </select>
       <?php endif; ?>
       <div class="kiosk-datetime" aria-live="off">
         <strong id="kioskClock" class="kiosk-clock-sec"><?= dh($initialClockSec) ?></strong>
@@ -621,10 +649,10 @@ foreach ($slides as $sl) {
           : 'info';
       $badgeLabel = $annLevel === 'urgent' ? 'WICHTIG' : ($annLevel === 'warning' ? 'HINWEIS' : 'INFO');
   ?>
-    <div class="kiosk-ticker-bar kiosk-ticker-bar--<?= dh($annLevel) ?>" role="marquee" aria-label="Ankündigung">
+    <div id="kioskTickerBar" class="kiosk-ticker-bar kiosk-ticker-bar--<?= dh($annLevel) ?>" role="marquee" aria-label="Ankündigung">
       <span class="kiosk-ticker-label">+++ <?= dh($badgeLabel) ?> +++</span>
       <div class="kiosk-ticker-viewport">
-        <div class="kiosk-ticker-track">
+        <div id="kioskTickerTrack" class="kiosk-ticker-track">
           <span><?= dh($tickerText) ?></span>
           <span>+++ <?= dh($tickerText) ?></span>
         </div>
@@ -672,6 +700,86 @@ foreach ($slides as $sl) {
     window.location.reload();
   }, 90000);
 
+  // Lauftext ein/aus & Geschwindigkeit
+  const tickerBar = document.getElementById('kioskTickerBar');
+  const tickerTrack = document.getElementById('kioskTickerTrack');
+  const toggleTickerBtn = document.getElementById('toggleTickerBtn');
+  const tickerSpeedSelect = document.getElementById('tickerSpeedSelect');
+
+  if (tickerBar) {
+    const TICKER_ENABLED_KEY = 'mosaic_kiosk_ticker_enabled';
+    const TICKER_SPEED_KEY = 'mosaic_kiosk_ticker_speed';
+    const tickerUrlOverride = <?= $initialTickerEnabled === null ? 'null' : ($initialTickerEnabled ? 'true' : 'false') ?>;
+    const speedUrlOverride = <?= $tickerSpeedParam === null ? 'null' : (int) $tickerSpeedParam ?>;
+
+    let tickerEnabled = true;
+    if (tickerUrlOverride !== null) {
+      tickerEnabled = tickerUrlOverride;
+      try { localStorage.setItem(TICKER_ENABLED_KEY, tickerEnabled ? '1' : '0'); } catch (e) {}
+    } else {
+      try {
+        if (localStorage.getItem(TICKER_ENABLED_KEY) === '0') tickerEnabled = false;
+      } catch (e) {}
+    }
+
+    let tickerSpeedSec = 24;
+    if (speedUrlOverride !== null) {
+      tickerSpeedSec = speedUrlOverride;
+      try { localStorage.setItem(TICKER_SPEED_KEY, String(tickerSpeedSec)); } catch (e) {}
+    } else {
+      try {
+        const savedSpeed = Number(localStorage.getItem(TICKER_SPEED_KEY) || '');
+        if (savedSpeed >= 6 && savedSpeed <= 120) tickerSpeedSec = savedSpeed;
+      } catch (e) {}
+    }
+
+    function applyTickerState() {
+      tickerBar.style.display = tickerEnabled ? '' : 'none';
+      if (toggleTickerBtn) {
+        toggleTickerBtn.textContent = tickerEnabled ? 'Lauftext: An' : 'Lauftext: Aus';
+        toggleTickerBtn.classList.toggle('is-active', !tickerEnabled);
+      }
+      if (tickerSpeedSelect) {
+        const opts = Array.from(tickerSpeedSelect.options).map((o) => Number(o.value));
+        let closest = opts[1] || 24;
+        let bestDiff = Infinity;
+        for (const v of opts) {
+          const diff = Math.abs(v - tickerSpeedSec);
+          if (diff < bestDiff) {
+            bestDiff = diff;
+            closest = v;
+          }
+        }
+        tickerSpeedSelect.value = String(closest);
+      }
+      if (tickerTrack) {
+        tickerTrack.style.setProperty('--ticker-duration', tickerSpeedSec + 's');
+      }
+    }
+
+    if (toggleTickerBtn) {
+      toggleTickerBtn.addEventListener('click', function () {
+        tickerEnabled = !tickerEnabled;
+        try { localStorage.setItem(TICKER_ENABLED_KEY, tickerEnabled ? '1' : '0'); } catch (e) {}
+        applyTickerState();
+      });
+    }
+
+    if (tickerSpeedSelect) {
+      tickerSpeedSelect.addEventListener('change', function () {
+        const val = Number(tickerSpeedSelect.value);
+        if (val >= 6 && val <= 120) {
+          tickerSpeedSec = val;
+          try { localStorage.setItem(TICKER_SPEED_KEY, String(tickerSpeedSec)); } catch (e) {}
+          applyTickerState();
+        }
+      });
+    }
+
+    applyTickerState();
+  }
+
+  // Folien-Rotation
   const slides = <?= json_encode($slidesPayload, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG) ?>;
   const isSplit = <?= $layout === 'split' ? 'true' : 'false' ?>;
   if (!isSplit || !Array.isArray(slides) || slides.length <= 1) return;
