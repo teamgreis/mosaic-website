@@ -87,18 +87,12 @@ $showSchoolLogo = ($logoMode === 'both' || $logoMode === 'school') && $schoolLog
 
 $announcement = array_merge([
     'enabled' => false,
-    'show_on_index' => null,
-    'show_on_display' => null,
     'level' => 'info',
     'title' => '',
     'text' => '',
 ], $metaMap['announcement'] ?? []);
 
-$showDisplayBanner = array_key_exists('show_on_display', $announcement) && $announcement['show_on_display'] !== null
-    ? !empty($announcement['show_on_display'])
-    : !empty($announcement['enabled']);
-
-$hasAnnouncement = $showDisplayBanner && (trim((string) $announcement['title']) !== '' || trim((string) $announcement['text']) !== '');
+$hasAnnouncement = !empty($announcement['enabled']) && (trim((string) $announcement['title']) !== '' || trim((string) $announcement['text']) !== '');
 $tickerText = '';
 if ($hasAnnouncement) {
     $tTitle = trim((string) $announcement['title']);
@@ -706,7 +700,6 @@ foreach ($slides as $sl) {
     window.location.reload();
   }, 90000);
 
-  // Lauftext ein/aus & Geschwindigkeit
   const tickerBar = document.getElementById('kioskTickerBar');
   const tickerTrack = document.getElementById('kioskTickerTrack');
   const toggleTickerBtn = document.getElementById('toggleTickerBtn');
@@ -785,7 +778,6 @@ foreach ($slides as $sl) {
     applyTickerState();
   }
 
-  // Folien-Rotation
   const slides = <?= json_encode($slidesPayload, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG) ?>;
   const isSplit = <?= $layout === 'split' ? 'true' : 'false' ?>;
   if (!isSplit || !Array.isArray(slides) || slides.length <= 1) return;

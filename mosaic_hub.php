@@ -87,7 +87,7 @@ if ($hubUser !== null && $_SERVER['REQUEST_METHOD'] === 'POST') {
         $action = (string) ($_POST['action'] ?? '');
         try {
             if ($action === 'add_resource') {
-                if (!$isStaff || !mosaicHasPermission($db, $hubUser, 'system.manage') && !in_array($hubRole, ['admin', 'editor', 'teacher'], true)) {
+                if (!$isStaff) {
                     $errors[] = 'Keine Berechtigung zum Anlegen von Ressourcen.';
                 } else {
                     $title = trim((string) ($_POST['res_title'] ?? ''));

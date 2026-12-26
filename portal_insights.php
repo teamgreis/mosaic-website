@@ -47,49 +47,26 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'save_
             'reduced_motion' => !empty($_POST['reduced_motion']),
         ];
         $_SESSION['mosaic_a11y'] = $a11y;
-        $notices[] = 'Darstellungs- und Barrierefreiheitseinstellungen gespeichert.';
+        $notices[] = 'Barrierefreiheits-Einstellungen für deine Sitzung gespeichert.';
     }
 }
 
-$activeAccount = (string) (
-    $_SESSION['mosaic_db_user']
-    ?? $_SESSION['mosaic_teacher_user']
-    ?? $_SESSION['mosaic_sp_user']
-    ?? $_SESSION['mosaic_hub_user']
-    ?? ''
-);
+$actor = (string) ($_SESSION['mosaic_db_user'] ?? $_SESSION['mosaic_hub_user'] ?? '');
+$canAudit = $actor !== '' && mosaicHasPermission($db, $actor, 'audit.view');
+$canInsights = $actor !== '' && mosaicHasPermission($db, $actor, 'dashboard.view');
 
-$canViewStats = $activeAccount !== '' && mosaicHasPermission($db, $activeAccount, 'dashboard.view');
-$canViewAudit = $activeAccount !== '' && mosaicHasPermission($db, $activeAccount, 'audit.view');
-
-$stats = [
-    'events_total' => 0,
-    'tasks_open' => 0,
-    'tasks_in_progress' => 0,
-    'tasks_done' => 0,
-    'room_bookings_total' => 0,
-    'resources_published' => 0,
+$metrics = [
+    'events' => (int) $db->query("SELECT COUNT(*) FROM `mosaic_events`")->fetchColumn(),
+    'students' => (int) $db->query("SELECT COUNT(*) FROM `mosaic_students` WHERE `active` = 1")->fetchColumn(),
+    'classbook' => (int) $db->query("SELECT COUNT(*) FROM `mosaic_classbook_entries`")->fetchColumn(),
+    'tasks_open' => (int) $db->query("SELECT COUNT(*) FROM `mosaic_tasks` WHERE `status` != 'done'")->fetchColumn(),
+    'support_open' => (int) $db->query("SELECT COUNT(*) FROM `mosaic_support_requests` WHERE `status` != 'closed'")->fetchColumn(),
+    'rooms' => (int) $db->query("SELECT COUNT(*) FROM `mosaic_rooms` WHERE `active` = 1")->fetchColumn(),
 ];
-$auditRows = [];
-$schemaVersion = mosaicGetSchemaVersion($db);
 
-if ($canViewStats) {
-    $stats['events_total'] = (int) $db->query("SELECT COUNT(*) FROM `mosaic_events`")->fetchColumn();
-    $stats['tasks_open'] = (int) $db->query("SELECT COUNT(*) FROM `mosaic_tasks` WHERE `status` = 'open'")->fetchColumn();
-    $stats['tasks_in_progress'] = (int) $db->query("SELECT COUNT(*) FROM `mosaic_tasks` WHERE `status` = 'in_progress'")->fetchColumn();
-    $stats['tasks_done'] = (int) $db->query("SELECT COUNT(*) FROM `mosaic_tasks` WHERE `status` = 'done'")->fetchColumn();
-    $stats['room_bookings_total'] = (int) $db->query("SELECT COUNT(*) FROM `mosaic_room_bookings`")->fetchColumn();
-    $stats['resources_published'] = (int) $db->query("SELECT COUNT(*) FROM `mosaic_resources` WHERE `published` = 1")->fetchColumn();
-}
-
-if ($canViewAudit) {
-    $auditRows = $db->query(
-        "SELECT `id`, `actor_user`, `action_key`, `target_type`, `target_id`, `details`, `created_at`
-         FROM `mosaic_audit_logs`
-         ORDER BY `created_at` DESC, `id` DESC
-         LIMIT 30"
-    )->fetchAll();
-}
+$auditLogs = $canAudit
+    ? $db->query("SELECT * FROM `mosaic_audit_logs` ORDER BY `id` DESC LIMIT 40")->fetchAll()
+    : [];
 
 $bodyClasses = [];
 if (!empty($a11y['large_text'])) {
@@ -107,7 +84,7 @@ if (!empty($a11y['reduced_motion'])) {
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Mosaic – Barrierefreiheit, Kennzahlen &amp; Systemstatus</title>
+  <title>Mosaic – Barrierefreiheit, Kennzahlen &amp; Audit-Log</title>
   <link rel="stylesheet" href="assets/style.css">
   <style>
     body.a11y-large-text { font-size: 1.12rem; }
@@ -122,13 +99,10 @@ if (!empty($a11y['reduced_motion'])) {
     body.a11y-reduced-motion *::after {
       animation: none !important;
       transition: none !important;
-      scroll-behavior: auto !important;
     }
     .p-alert { padding: 12px 14px; border-radius: 12px; margin-top: 14px; font-weight: 600; }
     .p-alert--ok { background: #eaf7ef; color: #165b33; border: 1px solid #b7e4c7; }
     .p-alert--err { background: #fdecec; color: #8c1c23; border: 1px solid #f5c2c7; }
-    .stat-num { font-size: 1.8rem; font-weight: 800; color: var(--mosaic-wine); line-height: 1.1; }
-    .stat-lbl { font-size: 0.86rem; color: var(--mosaic-muted); margin-top: 4px; }
   </style>
 </head>
 <body class="<?= ph(implode(' ', $bodyClasses)) ?>">
@@ -137,16 +111,16 @@ if (!empty($a11y['reduced_motion'])) {
     <a class="brand-link" href="index.php">
       <span class="brand-mark" aria-hidden="true">M</span>
       <span>
-        Mosaic Kompass
-        <span class="brand-sub">Barrierefreiheit, Kennzahlen &amp; Protokolle</span>
+        Mosaic Kennzahlen &amp; A11y
+        <span class="brand-sub">Barrierefreiheit, Auswertungen &amp; Protokoll</span>
       </span>
     </a>
     <nav aria-label="Navigation">
       <ul class="nav-list">
         <li><a href="index.php">Startseite</a></li>
+        <li><a href="mosaic_hub.php">Mosaic Hub</a></li>
         <li><a href="student_parent.php">Schüler &amp; Eltern</a></li>
         <li><a href="teachers.php">Lehrer-Portal</a></li>
-        <li><a href="mosaic_hub.php">Hub</a></li>
         <li><a class="nav-pill" href="admin.php">Team-Studio</a></li>
       </ul>
     </nav>
@@ -161,99 +135,92 @@ if (!empty($a11y['reduced_motion'])) {
     <div class="p-alert p-alert--err"><?= ph($e) ?></div>
   <?php endforeach; ?>
 
-  <section class="section">
-    <div class="section-head">
-      <h2>Barrierefreiheit &amp; Anzeige</h2>
-      <p>Passe Schriftgröße, Kontrast und Bewegungsreduktion für dein Gerät an.</p>
-    </div>
-
-    <div class="surface">
+  <div class="grid-2" style="margin-top:20px;">
+    <section class="surface">
+      <h1 style="margin:0 0 8px; font-size:1.25rem; color:var(--mosaic-plum);">Barrierefreiheit (Sitzung)</h1>
+      <p style="margin:0 0 14px; color:var(--mosaic-muted); font-size:0.92rem;">
+        Passe Darstellung und Bewegungseffekte für deinen aktuellen Browser an.
+      </p>
       <form method="post">
         <input type="hidden" name="csrf_token" value="<?= ph(pCsrfToken()) ?>">
         <input type="hidden" name="action" value="save_a11y">
-
-        <div class="grid-3">
-          <label style="display:flex; align-items:center; gap:8px; font-weight:600;">
-            <input type="checkbox" name="large_text" <?= !empty($a11y['large_text']) ? 'checked' : '' ?>>
-            Größere Schrift
-          </label>
-          <label style="display:flex; align-items:center; gap:8px; font-weight:600;">
-            <input type="checkbox" name="high_contrast" <?= !empty($a11y['high_contrast']) ? 'checked' : '' ?>>
-            Stärkerer Kontrast
-          </label>
-          <label style="display:flex; align-items:center; gap:8px; font-weight:600;">
-            <input type="checkbox" name="reduced_motion" <?= !empty($a11y['reduced_motion']) ? 'checked' : '' ?>>
-            Bewegungen reduzieren
-          </label>
-        </div>
-
-        <div style="margin-top:16px;">
-          <button class="btn" style="background:var(--mosaic-wine); color:#fff;" type="submit">Ansicht speichern</button>
-        </div>
+        <label style="display:flex; align-items:center; gap:8px; margin-bottom:10px; font-weight:600;">
+          <input type="checkbox" name="large_text" <?= !empty($a11y['large_text']) ? 'checked' : '' ?>>
+          Größere Schrift verwenden
+        </label>
+        <label style="display:flex; align-items:center; gap:8px; margin-bottom:10px; font-weight:600;">
+          <input type="checkbox" name="high_contrast" <?= !empty($a11y['high_contrast']) ? 'checked' : '' ?>>
+          Hoher Kontrast
+        </label>
+        <label style="display:flex; align-items:center; gap:8px; margin-bottom:16px; font-weight:600;">
+          <input type="checkbox" name="reduced_motion" <?= !empty($a11y['reduced_motion']) ? 'checked' : '' ?>>
+          Bewegungen reduzieren
+        </label>
+        <button class="btn" style="background:var(--mosaic-wine); color:#fff;" type="submit">Darstellung speichern</button>
       </form>
-    </div>
-  </section>
+    </section>
 
-  <section class="section">
-    <div class="section-head">
-      <h2>Anonymisierte Kennzahlen &amp; Systemstatus</h2>
-      <p>Aggregierte Werte ohne personenbezogene Einzelprofile (Schema-Version <?= (int) $schemaVersion ?>).</p>
-    </div>
-
-    <?php if (!$canViewStats): ?>
-      <div class="surface">
-        <p style="margin:0; color:var(--mosaic-muted);">
-          Bitte melde dich mit einem berechtigten Account (z. B. Team, Admin oder Lehrkraft) an, um aggregierte Kennzahlen einzusehen.
+    <section class="surface">
+      <h2 style="margin:0 0 8px; font-size:1.25rem; color:var(--mosaic-plum);">Kennzahlen (Safe Space)</h2>
+      <?php if (!$canInsights): ?>
+        <p style="margin:0; color:var(--mosaic-muted); font-size:0.92rem;">
+          Detaillierte Kennzahlen sind für angemeldete Team- oder Lehrkraft-Accounts mit der Berechtigung <code>dashboard.view</code> freigeschaltet.
         </p>
-      </div>
-    <?php else: ?>
-      <div class="grid-3">
-        <div class="surface">
-          <div class="stat-num"><?= (int) $stats['events_total'] ?></div>
-          <div class="stat-lbl">Kalendertermine gesamt</div>
+      <?php else: ?>
+        <div class="grid-3">
+          <div>
+            <div style="font-size:0.82rem; color:var(--mosaic-muted);">Termine</div>
+            <div style="font-size:1.6rem; font-weight:800; color:var(--mosaic-wine);"><?= (int) $metrics['events'] ?></div>
+          </div>
+          <div>
+            <div style="font-size:0.82rem; color:var(--mosaic-muted);">Aktive Profile</div>
+            <div style="font-size:1.6rem; font-weight:800; color:var(--mosaic-wine);"><?= (int) $metrics['students'] ?></div>
+          </div>
+          <div>
+            <div style="font-size:0.82rem; color:var(--mosaic-muted);">Klassenbuch</div>
+            <div style="font-size:1.6rem; font-weight:800; color:var(--mosaic-wine);"><?= (int) $metrics['classbook'] ?></div>
+          </div>
+          <div>
+            <div style="font-size:0.82rem; color:var(--mosaic-muted);">Offene Aufgaben</div>
+            <div style="font-size:1.6rem; font-weight:800; color:var(--mosaic-wine);"><?= (int) $metrics['tasks_open'] ?></div>
+          </div>
+          <div>
+            <div style="font-size:0.82rem; color:var(--mosaic-muted);">Offene Anfragen</div>
+            <div style="font-size:1.6rem; font-weight:800; color:var(--mosaic-wine);"><?= (int) $metrics['support_open'] ?></div>
+          </div>
+          <div>
+            <div style="font-size:0.82rem; color:var(--mosaic-muted);">Aktive Räume</div>
+            <div style="font-size:1.6rem; font-weight:800; color:var(--mosaic-wine);"><?= (int) $metrics['rooms'] ?></div>
+          </div>
         </div>
-        <div class="surface">
-          <div class="stat-num"><?= (int) $stats['tasks_open'] ?> / <?= (int) $stats['tasks_in_progress'] ?> / <?= (int) $stats['tasks_done'] ?></div>
-          <div class="stat-lbl">Aufgaben (offen / in Arbeit / erledigt)</div>
-        </div>
-        <div class="surface">
-          <div class="stat-num"><?= (int) $stats['room_bookings_total'] ?> / <?= (int) $stats['resources_published'] ?></div>
-          <div class="stat-lbl">Raumbuchungen / veröffentlichte Ressourcen</div>
-        </div>
-      </div>
-    <?php endif; ?>
-  </section>
+      <?php endif; ?>
+    </section>
+  </div>
 
-  <?php if ($canViewAudit): ?>
-    <section class="section">
-      <div class="section-head">
-        <h2>Audit-Protokoll (letzte 30 Einträge)</h2>
-        <p>Nachvollziehbare Protokollierung administrativer und sicherheitsrelevanter Aktionen.</p>
-      </div>
-
-      <div class="surface">
-        <?php if (empty($auditRows)): ?>
-          <p style="margin:0; color:var(--mosaic-muted);">Noch keine Audit-Einträge vorhanden.</p>
-        <?php else: ?>
-          <?php foreach ($auditRows as $ar): ?>
-            <div class="event-card">
-              <div class="event-top">
-                <span class="tag"><?= ph((string) $ar['action_key']) ?></span>
-                <small style="color:var(--mosaic-muted);"><?= ph((string) $ar['created_at']) ?></small>
-              </div>
-              <div>
-                <strong><?= ph((string) $ar['actor_user']) ?></strong>
-                <?php if ((string) $ar['target_type'] !== '' || (string) $ar['target_id'] !== ''): ?>
-                  · <span><?= ph((string) $ar['target_type']) ?> <?= ph((string) $ar['target_id']) ?></span>
-                <?php endif; ?>
-              </div>
-              <?php if ((string) $ar['details'] !== ''): ?>
-                <div style="font-size:0.88rem; color:var(--mosaic-muted); margin-top:4px;"><?= ph((string) $ar['details']) ?></div>
+  <?php if ($canAudit): ?>
+    <section class="surface" style="margin-top:20px;">
+      <h2 style="margin:0 0 12px; font-size:1.2rem; color:var(--mosaic-plum);">Audit-Protokoll (letzte 40 Aktionen)</h2>
+      <?php if (empty($auditLogs)): ?>
+        <p style="margin:0; color:var(--mosaic-muted);">Noch keine Protokolleinträge vorhanden.</p>
+      <?php else: ?>
+        <?php foreach ($auditLogs as $log): ?>
+          <div class="event-card">
+            <div class="event-top">
+              <span class="tag"><?= ph((string) $log['action_key']) ?></span>
+              <small style="color:var(--mosaic-muted);"><?= ph((string) $log['created_at']) ?></small>
+            </div>
+            <div style="font-size:0.9rem;">
+              <strong><?= ph((string) $log['actor_user']) ?></strong>
+              <?php if ((string) $log['target_type'] !== '' || (string) $log['target_id'] !== ''): ?>
+                · <?= ph((string) $log['target_type']) ?> <?= ph((string) $log['target_id']) ?>
               <?php endif; ?>
             </div>
-          <?php endforeach; ?>
-        <?php endif; ?>
-      </div>
+            <?php if ((string) $log['details'] !== ''): ?>
+              <div style="font-size:0.86rem; color:var(--mosaic-muted); margin-top:2px;"><?= ph((string) $log['details']) ?></div>
+            <?php endif; ?>
+          </div>
+        <?php endforeach; ?>
+      <?php endif; ?>
     </section>
   <?php endif; ?>
 </main>

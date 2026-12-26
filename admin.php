@@ -206,12 +206,8 @@ if ($currentUser !== null && $_SERVER['REQUEST_METHOD'] === 'POST') {
                 if (!$canManageSystem) {
                     $errors[] = 'Keine Berechtigung zum Ändern der Sonderankündigung.';
                 } else {
-                    $showIndex = !empty($_POST['ann_show_index']);
-                    $showDisplay = !empty($_POST['ann_show_display']);
                     setMeta('announcement', [
-                        'enabled' => $showIndex || $showDisplay,
-                        'show_on_index' => $showIndex,
-                        'show_on_display' => $showDisplay,
+                        'enabled' => !empty($_POST['ann_enabled']),
                         'level' => in_array($_POST['ann_level'] ?? '', ['info', 'warning', 'urgent'], true) ? $_POST['ann_level'] : 'info',
                         'title' => trim((string) ($_POST['ann_title'] ?? '')),
                         'text' => trim((string) ($_POST['ann_text'] ?? '')),
@@ -227,8 +223,6 @@ if ($currentUser !== null && $_SERVER['REQUEST_METHOD'] === 'POST') {
                 } else {
                     setMeta('announcement', [
                         'enabled' => false,
-                        'show_on_index' => false,
-                        'show_on_display' => false,
                         'level' => 'info',
                         'title' => '',
                         'text' => '',
@@ -688,8 +682,6 @@ $settings = getMeta('settings', [
 
 $announcement = getMeta('announcement', [
     'enabled' => false,
-    'show_on_index' => null,
-    'show_on_display' => null,
     'level' => 'info',
     'title' => '',
     'text' => '',
@@ -1458,22 +1450,10 @@ if (!empty($_GET['edit_event'])) {
           <input type="hidden" name="tab" value="announcement">
           <input type="hidden" name="action" value="save_announcement">
 
-          <?php
-          $annShowIndex = array_key_exists('show_on_index', $announcement) && $announcement['show_on_index'] !== null
-              ? !empty($announcement['show_on_index'])
-              : !empty($announcement['enabled']);
-          $annShowDisplay = array_key_exists('show_on_display', $announcement) && $announcement['show_on_display'] !== null
-              ? !empty($announcement['show_on_display'])
-              : !empty($announcement['enabled']);
-          ?>
-          <div class="field" style="display:flex; gap:18px; flex-wrap:wrap;">
+          <div class="field">
             <label style="display:inline-flex; align-items:center; gap:8px;">
-              <input type="checkbox" name="ann_show_index" <?= $annShowIndex ? 'checked' : '' ?>>
-              Banner auf der <strong>Startseite</strong> (<code>index.php</code>) anzeigen
-            </label>
-            <label style="display:inline-flex; align-items:center; gap:8px;">
-              <input type="checkbox" name="ann_show_display" <?= $annShowDisplay ? 'checked' : '' ?>>
-              Lauftext im <strong>Monitor-Board</strong> (<code>display.php</code>) anzeigen
+              <input type="checkbox" name="ann_enabled" <?= !empty($announcement['enabled']) ? 'checked' : '' ?>>
+              Banner auf der Startseite aktivieren
             </label>
           </div>
           <div class="grid-2">
