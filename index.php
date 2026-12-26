@@ -129,12 +129,18 @@ $showSchoolLogo = ($logoMode === 'both' || $logoMode === 'school') && $schoolLog
 
 $announcement = array_merge([
     'enabled' => false,
+    'show_on_index' => null,
+    'show_on_display' => null,
     'level' => 'info',
     'title' => '',
     'text' => '',
     'cta_label' => '',
     'cta_url' => '',
 ], $metaMap['announcement'] ?? []);
+
+$showIndexBanner = array_key_exists('show_on_index', $announcement) && $announcement['show_on_index'] !== null
+    ? !empty($announcement['show_on_index'])
+    : !empty($announcement['enabled']);
 
 $blocks = $db->query(
     "SELECT `id`, `block_type`, `title`, `subtitle`, `body`, `items_json`
@@ -265,7 +271,7 @@ if (!empty($a11y['reduced_motion'])) {
 </header>
 
 <main class="container">
-  <?php if (!empty($announcement['enabled']) && ((string) $announcement['title'] !== '' || (string) $announcement['text'] !== '')):
+  <?php if ($showIndexBanner && ((string) $announcement['title'] !== '' || (string) $announcement['text'] !== '')):
       $lvl = in_array($announcement['level'] ?? '', ['info', 'warning', 'urgent'], true) ? (string) $announcement['level'] : 'info';
   ?>
     <aside class="announcement announcement--<?= h($lvl) ?>" aria-label="Sonderankündigung">

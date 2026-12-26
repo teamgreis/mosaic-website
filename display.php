@@ -87,12 +87,18 @@ $showSchoolLogo = ($logoMode === 'both' || $logoMode === 'school') && $schoolLog
 
 $announcement = array_merge([
     'enabled' => false,
+    'show_on_index' => null,
+    'show_on_display' => null,
     'level' => 'info',
     'title' => '',
     'text' => '',
 ], $metaMap['announcement'] ?? []);
 
-$hasAnnouncement = !empty($announcement['enabled']) && (trim((string) $announcement['title']) !== '' || trim((string) $announcement['text']) !== '');
+$showDisplayBanner = array_key_exists('show_on_display', $announcement) && $announcement['show_on_display'] !== null
+    ? !empty($announcement['show_on_display'])
+    : !empty($announcement['enabled']);
+
+$hasAnnouncement = $showDisplayBanner && (trim((string) $announcement['title']) !== '' || trim((string) $announcement['text']) !== '');
 $tickerText = '';
 if ($hasAnnouncement) {
     $tTitle = trim((string) $announcement['title']);
