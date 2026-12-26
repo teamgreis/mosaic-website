@@ -83,6 +83,7 @@ function isValidId(string $id): bool
 }
 
 $db = mosaicDb();
+$savedAppVersion = mosaicSyncAppVersion($db, MOSAIC_APP_VERSION);
 $notices = [];
 $errors = [];
 $disambiguationPrompt = null;
@@ -165,6 +166,7 @@ if ($currentUser !== null && ($_GET['export'] ?? '') === 'json') {
         ];
         $snapshot = [
             'exported_at' => date('c'),
+            'app_version' => mosaicSyncAppVersion($db, MOSAIC_APP_VERSION),
             'schema_version' => mosaicGetSchemaVersion($db),
         ];
         foreach ($exportTables as $key => $sql) {
@@ -204,7 +206,24 @@ if ($currentUser !== null && $_SERVER['REQUEST_METHOD'] === 'POST') {
         $errors[] = 'Sicherheitstoken abgelaufen.';
     } else {
         try {
-            if ($action === 'save_announcement') {
+            if ($action === 'save_display_config') {
+                if (!$canManageSystem) {
+                    $errors[] = 'Keine Berechtigung zum Ändern der Monitor-Board-Einstellungen.';
+                } else {
+                    $dLayout = in_array($_POST['disp_layout'] ?? 'split', ['split', 'grid'], true) ? (string) $_POST['disp_layout'] : 'split';
+                    $dAudience = in_array($_POST['disp_audience'] ?? 'all', ['all', 'public', 'teachers'], true) ? (string) $_POST['disp_audience'] : 'all';
+                    $dSpeed = max(6, min(120, (int) ($_POST['disp_ticker_speed'] ?? 24)));
+                    setMeta('display_config', [
+                        'layout' => $dLayout,
+                        'audience' => $dAudience,
+                        'auto_rotate' => !empty($_POST['disp_auto_rotate']),
+                        'ticker_enabled' => !empty($_POST['disp_ticker_enabled']),
+                        'ticker_speed' => $dSpeed,
+                    ]);
+                    mosaicWriteAuditLog($db, $currentUser, 'display_config.save', 'meta', 'display_config', 'Monitor-Einstellungen gespeichert');
+                    $notices[] = 'Monitor-Board-Einstellungen gespeichert (werden auf display.php automatisch übernommen).';
+                }
+            } elseif ($action === 'save_announcement') {
                 if (!$canManageSystem) {
                     $errors[] = 'Keine Berechtigung zum Ändern der Sonderankündigung.';
                 } else {
@@ -542,11 +561,7 @@ if ($currentUser !== null && $_SERVER['REQUEST_METHOD'] === 'POST') {
                                         $clsSet[$cL] = $cL;
                                     }
                                 }
-                                if (!empty($clsSet)) {
-                                    $groupOrClass = implode(', ', array_keys($clsSet));
-                                } else {
-                                    $groupOrClass = 'Safe Space';
-                                }
+                                $groupOrClass = !empty($clsSet) ? implode(', ', array_keys($clsSet)) : 'Safe Space';
                             } else {
                                 $groupOrClass = 'Safe Space';
                             }
@@ -762,9 +777,11 @@ if ($currentUser !== null && $_SERVER['REQUEST_METHOD'] === 'POST') {
                     $curSettings['school_logo_path'] = trim((string) ($_POST['school_logo_path'] ?? 'assets/ckr-logo.jpg'));
                     $curSettings['school_logo_label'] = trim((string) ($_POST['school_logo_label'] ?? 'Schule')) ?: 'Schule';
                     $curSettings['legal_note'] = trim((string) ($_POST['legal_note'] ?? ''));
+                    $curSettings['app_version'] = MOSAIC_APP_VERSION;
                     setMeta('settings', $curSettings);
+                    mosaicSyncAppVersion($db, MOSAIC_APP_VERSION);
                     mosaicWriteAuditLog($db, $currentUser, 'settings.save', 'meta', 'settings', 'Einstellungen & Logos gespeichert');
-                    $notices[] = 'Einstellungen & Logo-Auswahl gespeichert.';
+                    $notices[] = 'Einstellungen & Logo-Auswahl gespeichert (Version ' . MOSAIC_APP_VERSION . ').';
                 }
             } elseif ($action === 'add_user') {
                 if (!$canManageTeam) {
@@ -816,8 +833,9 @@ if ($currentUser !== null && $_SERVER['REQUEST_METHOD'] === 'POST') {
                 } else {
                     runMosaicMigrations($db);
                     $verAfter = mosaicGetSchemaVersion($db);
-                    mosaicWriteAuditLog($db, $currentUser, 'system.migrate', 'schema', (string) $verAfter, 'Migration geprüft');
-                    $notices[] = 'Migrationen geprüft (Schema-Version ' . $verAfter . ').';
+                    $appVerAfter = mosaicSyncAppVersion($db, MOSAIC_APP_VERSION);
+                    mosaicWriteAuditLog($db, $currentUser, 'system.migrate', 'schema', (string) $verAfter, 'Migration geprüft · v' . $appVerAfter);
+                    $notices[] = 'Migrationen geprüft (Schema-Version ' . $verAfter . ', App-Version v' . $appVerAfter . ').';
                 }
             }
         } catch (Throwable $ex) {
@@ -839,7 +857,16 @@ $settings = getMeta('settings', [
     'own_logo_label' => 'Mosaic',
     'school_logo_path' => 'assets/ckr-logo.jpg',
     'school_logo_label' => 'Schule',
+    'app_version' => MOSAIC_APP_VERSION,
     'legal_note' => 'Impressum & Datenschutz – Schulprojekt Mosaic (Carl-Krämer-Realschule Hilchenbach).',
+]);
+
+$displayConfig = getMeta('display_config', [
+    'layout' => 'split',
+    'audience' => 'all',
+    'auto_rotate' => true,
+    'ticker_enabled' => true,
+    'ticker_speed' => 24,
 ]);
 
 $announcement = getMeta('announcement', [
@@ -924,7 +951,7 @@ $cbForm = $disambiguationPrompt['form_data'] ?? [
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Mosaic Studio – Klassen, Schüler, Klassenbuch &amp; Baukasten</title>
+  <title>Mosaic Studio (v<?= h($savedAppVersion) ?>) – Klassen, Schüler, Klassenbuch &amp; Baukasten</title>
   <link rel="stylesheet" href="assets/style.css">
   <style>
     :root {
@@ -1034,7 +1061,7 @@ $cbForm = $disambiguationPrompt['form_data'] ?? [
 <header class="studio-bar">
   <div class="container header-inner" style="min-height:auto;">
     <div style="min-width:0;">
-      <strong>Mosaic Studio</strong>
+      <strong>Mosaic Studio · v<?= h($savedAppVersion) ?></strong>
       <span class="brand-sub" style="color:rgba(255,255,255,0.85);">Team- &amp; Admin-Bereich · <?= h((string) $settings['school_line']) ?></span>
     </div>
     <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
@@ -1062,7 +1089,7 @@ $cbForm = $disambiguationPrompt['form_data'] ?? [
 
   <?php if ($currentUser === null): ?>
     <div class="surface" style="max-width:420px; margin:44px auto;">
-      <h1 style="margin:0 0 6px; font-size:1.4rem; color:var(--mosaic-plum);">Team-Login</h1>
+      <h1 style="margin:0 0 6px; font-size:1.4rem; color:var(--mosaic-plum);">Team-Login · v<?= h($savedAppVersion) ?></h1>
       <p style="margin:0 0 18px; color:var(--mosaic-muted); font-size:0.92rem;">Anmeldung über die Datenbank-Tabelle <code>mosaic_users</code>.</p>
       <form method="post">
         <input type="hidden" name="csrf_token" value="<?= h(csrfToken()) ?>">
@@ -1111,13 +1138,13 @@ $cbForm = $disambiguationPrompt['form_data'] ?? [
           <div style="font-size:2rem; font-weight:800; color:var(--mosaic-wine);"><?= $openTasksCount ?> / <?= $openSupportCount ?></div>
         </div>
         <div class="surface">
-          <div style="color:var(--mosaic-muted); font-size:0.88rem;">Termine / Klassenbuch</div>
-          <div style="font-size:2rem; font-weight:800; color:var(--mosaic-wine);"><?= count($events) ?> / <?= count($classbook) ?></div>
+          <div style="color:var(--mosaic-muted); font-size:0.88rem;">App-Version / Schema</div>
+          <div style="font-size:1.6rem; font-weight:800; color:var(--mosaic-wine);">v<?= h($savedAppVersion) ?> · Schema <?= $schemaVer ?></div>
         </div>
       </div>
 
       <div class="surface" style="margin-top:18px;">
-        <h2 style="margin:0 0 8px; font-size:1.15rem; color:var(--mosaic-plum);">Weitere Arbeitsbereiche (Schema v5)</h2>
+        <h2 style="margin:0 0 8px; font-size:1.15rem; color:var(--mosaic-plum);">Weitere Arbeitsbereiche (Version v<?= h($savedAppVersion) ?>)</h2>
         <p style="margin:0 0 12px; color:var(--mosaic-muted); font-size:0.92rem;">
           Aufgaben, interne Nachrichten, Ressourcen, Räume sowie vertrauliche Gesprächsanfragen pflegst du im <strong>Mosaic Hub</strong>, Kennzahlen und Audit-Protokolle unter <strong>Kennzahlen &amp; A11y</strong>.
         </p>
@@ -1125,6 +1152,129 @@ $cbForm = $disambiguationPrompt['form_data'] ?? [
           <a class="btn" style="background:var(--mosaic-wine); color:#fff;" href="mosaic_hub.php?sec=tasks">Aufgaben öffnen</a>
           <a class="btn" style="background:var(--mosaic-wine); color:#fff;" href="mosaic_hub.php?sec=support">Gesprächsanfragen</a>
           <a class="btn" style="border:1px solid var(--mosaic-line);" href="portal_insights.php">Kennzahlen &amp; Audit-Log</a>
+        </div>
+      </div>
+
+    <?php elseif ($activeTab === 'monitors'): ?>
+      <div class="surface" style="margin-bottom:18px;">
+        <h2 style="margin:0 0 12px; font-size:1.2rem; color:var(--mosaic-plum);">Monitor-Board Einstellungen (nur im Studio sichtbar)</h2>
+        <form method="post">
+          <input type="hidden" name="csrf_token" value="<?= h(csrfToken()) ?>">
+          <input type="hidden" name="tab" value="monitors">
+          <input type="hidden" name="action" value="save_display_config">
+
+          <div class="grid-3">
+            <div class="field">
+              <label for="disp_layout">Ansichtsmodus auf display.php</label>
+              <?php $curDispLayout = (string) ($displayConfig['layout'] ?? 'split'); ?>
+              <select id="disp_layout" name="disp_layout">
+                <option value="split" <?= $curDispLayout === 'split' ? 'selected' : '' ?>>Rotation + Termine (Split)</option>
+                <option value="grid" <?= $curDispLayout === 'grid' ? 'selected' : '' ?>>Alle Folien (Grid)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="disp_audience">Zielgruppe</label>
+              <?php $curDispAud = (string) ($displayConfig['audience'] ?? 'all'); ?>
+              <select id="disp_audience" name="disp_audience">
+                <option value="all" <?= $curDispAud === 'all' ? 'selected' : '' ?>>Alle</option>
+                <option value="public" <?= $curDispAud === 'public' ? 'selected' : '' ?>>Öffentlich</option>
+                <option value="teachers" <?= $curDispAud === 'teachers' ? 'selected' : '' ?>>Lehrer</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="disp_ticker_speed">Lauftext-Dauer (Sek. pro Durchlauf)</label>
+              <input id="disp_ticker_speed" name="disp_ticker_speed" type="number" min="6" max="120" value="<?= (int) ($displayConfig['ticker_speed'] ?? 24) ?>">
+            </div>
+          </div>
+
+          <div style="display:flex; gap:18px; flex-wrap:wrap; margin-bottom:14px;">
+            <label style="display:inline-flex; align-items:center; gap:8px; font-weight:600; font-size:0.92rem;">
+              <input type="checkbox" name="disp_auto_rotate" <?= !empty($displayConfig['auto_rotate']) ? 'checked' : '' ?>>
+              Auto-Rotation der Folien aktiv
+            </label>
+            <label style="display:inline-flex; align-items:center; gap:8px; font-weight:600; font-size:0.92rem;">
+              <input type="checkbox" name="disp_ticker_enabled" <?= !empty($displayConfig['ticker_enabled']) ? 'checked' : '' ?>>
+              Lauftext unten bei Sonderankündigung anzeigen
+            </label>
+          </div>
+
+          <button class="btn" style="background:var(--mosaic-wine); color:#fff;" type="submit">Monitor-Einstellungen speichern</button>
+        </form>
+      </div>
+
+      <div class="grid-2">
+        <div class="surface">
+          <h2 style="margin:0 0 12px; font-size:1.2rem; color:var(--mosaic-plum);">Neue Monitor-Folie anlegen</h2>
+          <form method="post">
+            <input type="hidden" name="csrf_token" value="<?= h(csrfToken()) ?>">
+            <input type="hidden" name="tab" value="monitors">
+            <input type="hidden" name="action" value="add_slide">
+
+            <div class="field">
+              <label for="slide_title">Titel *</label>
+              <input id="slide_title" name="slide_title" type="text" required>
+            </div>
+            <div class="grid-3">
+              <div class="field">
+                <label for="slide_badge">Badge / Label</label>
+                <input id="slide_badge" name="slide_badge" type="text" value="Info">
+              </div>
+              <div class="field">
+                <label for="slide_duration">Dauer (Sek.)</label>
+                <input id="slide_duration" name="slide_duration" type="number" min="4" max="120" value="12">
+              </div>
+              <div class="field">
+                <label for="slide_audience">Zielgruppe</label>
+                <select id="slide_audience" name="slide_audience">
+                  <option value="both">Öffentlich &amp; Lehrer</option>
+                  <option value="public">Nur Flur / Öffentlich</option>
+                  <option value="teachers">Lehrerzimmer</option>
+                </select>
+              </div>
+            </div>
+            <div class="field">
+              <label for="slide_image">Bildpfad (optional, z. B. assets/mosaic-banner.png)</label>
+              <input id="slide_image" name="slide_image" type="text" placeholder="assets/mosaic-banner.png">
+            </div>
+            <div class="field">
+              <label for="slide_body">Text</label>
+              <textarea id="slide_body" name="slide_body"></textarea>
+            </div>
+            <button class="btn" style="background:var(--mosaic-wine); color:#fff;" type="submit">Folie anlegen</button>
+          </form>
+        </div>
+
+        <div class="surface">
+          <h2 style="margin:0 0 12px; font-size:1.2rem; color:var(--mosaic-plum);">Monitor-Folien</h2>
+          <?php foreach ($slides as $sl): ?>
+            <div class="user-row">
+              <div>
+                <span class="tag"><?= h((string) $sl['badge']) ?></span>
+                <strong style="margin-left:6px;"><?= h((string) $sl['title']) ?></strong>
+                <div style="font-size:0.82rem; color:var(--mosaic-muted);">
+                  <?= (int) $sl['duration_sec'] ?>s · <?= h((string) $sl['audience']) ?> · <?= (int) $sl['visible'] === 1 ? 'Aktiv' : 'Ausgeblendet' ?>
+                </div>
+              </div>
+              <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                <form method="post">
+                  <input type="hidden" name="csrf_token" value="<?= h(csrfToken()) ?>">
+                  <input type="hidden" name="tab" value="monitors">
+                  <input type="hidden" name="action" value="toggle_slide">
+                  <input type="hidden" name="slide_id" value="<?= h((string) $sl['id']) ?>">
+                  <button class="btn btn-sm" style="border:1px solid var(--mosaic-line);" type="submit">
+                    <?= (int) $sl['visible'] === 1 ? 'Ausblenden' : 'Einblenden' ?>
+                  </button>
+                </form>
+                <form method="post" onsubmit="return confirm('Folie löschen?');">
+                  <input type="hidden" name="csrf_token" value="<?= h(csrfToken()) ?>">
+                  <input type="hidden" name="tab" value="monitors">
+                  <input type="hidden" name="action" value="delete_slide">
+                  <input type="hidden" name="slide_id" value="<?= h((string) $sl['id']) ?>">
+                  <button class="btn btn-sm btn-danger" type="submit">Löschen</button>
+                </form>
+              </div>
+            </div>
+          <?php endforeach; ?>
         </div>
       </div>
 
@@ -1557,105 +1707,25 @@ $cbForm = $disambiguationPrompt['form_data'] ?? [
         </div>
       </div>
 
-    <?php elseif ($activeTab === 'monitors'): ?>
-      <div class="grid-2">
-        <div class="surface">
-          <h2 style="margin:0 0 12px; font-size:1.2rem; color:var(--mosaic-plum);">Neue Monitor-Folie anlegen</h2>
-          <form method="post">
-            <input type="hidden" name="csrf_token" value="<?= h(csrfToken()) ?>">
-            <input type="hidden" name="tab" value="monitors">
-            <input type="hidden" name="action" value="add_slide">
-
-            <div class="field">
-              <label for="slide_title">Titel *</label>
-              <input id="slide_title" name="slide_title" type="text" required>
-            </div>
-            <div class="grid-3">
-              <div class="field">
-                <label for="slide_badge">Badge / Label</label>
-                <input id="slide_badge" name="slide_badge" type="text" value="Info">
-              </div>
-              <div class="field">
-                <label for="slide_duration">Dauer (Sek.)</label>
-                <input id="slide_duration" name="slide_duration" type="number" min="4" max="120" value="12">
-              </div>
-              <div class="field">
-                <label for="slide_audience">Zielgruppe</label>
-                <select id="slide_audience" name="slide_audience">
-                  <option value="both">Öffentlich &amp; Lehrer</option>
-                  <option value="public">Nur Flur / Öffentlich</option>
-                  <option value="teachers">Lehrerzimmer</option>
-                </select>
-              </div>
-            </div>
-            <div class="field">
-              <label for="slide_image">Bildpfad (optional, z. B. assets/mosaic-banner.png)</label>
-              <input id="slide_image" name="slide_image" type="text" placeholder="assets/mosaic-banner.png">
-            </div>
-            <div class="field">
-              <label for="slide_body">Text</label>
-              <textarea id="slide_body" name="slide_body"></textarea>
-            </div>
-            <button class="btn" style="background:var(--mosaic-wine); color:#fff;" type="submit">Folie anlegen</button>
-          </form>
-        </div>
-
-        <div class="surface">
-          <h2 style="margin:0 0 12px; font-size:1.2rem; color:var(--mosaic-plum);">Monitor-Folien &amp; Board-URL</h2>
-          <p style="font-size:0.88rem; color:var(--mosaic-muted);">
-            Kombiniertes Monitor-Board: <code>display.php</code> (Rotation &amp; Alle-Folien direkt umschaltbar)
-          </p>
-          <?php foreach ($slides as $sl): ?>
-            <div class="user-row">
-              <div>
-                <span class="tag"><?= h((string) $sl['badge']) ?></span>
-                <strong style="margin-left:6px;"><?= h((string) $sl['title']) ?></strong>
-                <div style="font-size:0.82rem; color:var(--mosaic-muted);">
-                  <?= (int) $sl['duration_sec'] ?>s · <?= h((string) $sl['audience']) ?> · <?= (int) $sl['visible'] === 1 ? 'Aktiv' : 'Ausgeblendet' ?>
-                </div>
-              </div>
-              <div style="display:flex; gap:6px; flex-wrap:wrap;">
-                <form method="post">
-                  <input type="hidden" name="csrf_token" value="<?= h(csrfToken()) ?>">
-                  <input type="hidden" name="tab" value="monitors">
-                  <input type="hidden" name="action" value="toggle_slide">
-                  <input type="hidden" name="slide_id" value="<?= h((string) $sl['id']) ?>">
-                  <button class="btn btn-sm" style="border:1px solid var(--mosaic-line);" type="submit">
-                    <?= (int) $sl['visible'] === 1 ? 'Ausblenden' : 'Einblenden' ?>
-                  </button>
-                </form>
-                <form method="post" onsubmit="return confirm('Folie löschen?');">
-                  <input type="hidden" name="csrf_token" value="<?= h(csrfToken()) ?>">
-                  <input type="hidden" name="tab" value="monitors">
-                  <input type="hidden" name="action" value="delete_slide">
-                  <input type="hidden" name="slide_id" value="<?= h((string) $sl['id']) ?>">
-                  <button class="btn btn-sm btn-danger" type="submit">Löschen</button>
-                </form>
-              </div>
-            </div>
-          <?php endforeach; ?>
-        </div>
-      </div>
-
     <?php elseif ($activeTab === 'system'): ?>
       <div class="grid-2">
         <div class="surface">
-          <h2 style="margin:0 0 12px; font-size:1.2rem; color:var(--mosaic-plum);">Datenbank-Migration</h2>
+          <h2 style="margin:0 0 12px; font-size:1.2rem; color:var(--mosaic-plum);">App-Version &amp; Datenbank-Migration</h2>
           <p style="color:var(--mosaic-muted); font-size:0.92rem;">
-            Aktuelle Schema-Version: <strong><?= $schemaVer ?></strong> (Zielversion: <strong><?= MOSAIC_LATEST_SCHEMA_VERSION ?></strong>)
+            App-Version: <strong>v<?= h($savedAppVersion) ?></strong> · Schema-Version: <strong><?= $schemaVer ?></strong> (Zielversion: <strong><?= MOSAIC_LATEST_SCHEMA_VERSION ?></strong>)
           </p>
           <form method="post">
             <input type="hidden" name="csrf_token" value="<?= h(csrfToken()) ?>">
             <input type="hidden" name="tab" value="system">
             <input type="hidden" name="action" value="run_migrations">
-            <button class="btn" style="background:var(--mosaic-wine); color:#fff;" type="submit">Migrationen jetzt prüfen</button>
+            <button class="btn" style="background:var(--mosaic-wine); color:#fff;" type="submit">Version &amp; Migrationen prüfen</button>
           </form>
         </div>
 
         <div class="surface">
           <h2 style="margin:0 0 12px; font-size:1.2rem; color:var(--mosaic-plum);">Backup &amp; Export</h2>
           <p style="color:var(--mosaic-muted); font-size:0.92rem;">
-            Lade einen JSON-Snapshot aller Klassen, Termine, Pausen-Einträge, Schülerprofile, Klassenbuch-Einträge, Folien, Blöcke, Aufgaben, Ressourcen, Räume und Einstellungen herunter.
+            Lade einen JSON-Snapshot aller Klassen, Termine, Pausen-Einträge, Schülerprofile, Klassenbuch-Einträge, Folien, Blöcke, Aufgaben, Ressourcen, Räume und Einstellungen (inkl. App-Version) herunter.
           </p>
           <a class="btn" style="background:var(--mosaic-wine); color:#fff;" href="admin.php?export=json">JSON-Snapshot herunterladen</a>
         </div>
@@ -1953,7 +2023,7 @@ $cbForm = $disambiguationPrompt['form_data'] ?? [
 
     <?php elseif ($activeTab === 'settings'): ?>
       <div class="surface">
-        <h2 style="margin:0 0 12px; font-size:1.2rem; color:var(--mosaic-plum);">Design, Logos &amp; Startseiten-Texte</h2>
+        <h2 style="margin:0 0 12px; font-size:1.2rem; color:var(--mosaic-plum);">Design, Logos &amp; Startseiten-Texte (v<?= h($savedAppVersion) ?>)</h2>
         <form method="post">
           <input type="hidden" name="csrf_token" value="<?= h(csrfToken()) ?>">
           <input type="hidden" name="tab" value="settings">
@@ -2160,5 +2230,6 @@ $cbForm = $disambiguationPrompt['form_data'] ?? [
     </div>
   <?php endif; ?>
 </main>
+<?= mosaicRenderAutoSyncScript('api_sync.php', 20000, false) ?>
 </body>
 </html>

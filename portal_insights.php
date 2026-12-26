@@ -28,6 +28,7 @@ function verifyPCsrf(): bool
 }
 
 $db = mosaicDb();
+$savedAppVersion = mosaicSyncAppVersion($db, MOSAIC_APP_VERSION);
 $notices = [];
 $errors = [];
 
@@ -84,7 +85,7 @@ if (!empty($a11y['reduced_motion'])) {
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Mosaic – Barrierefreiheit, Kennzahlen &amp; Audit-Log</title>
+  <title>Mosaic (v<?= ph($savedAppVersion) ?>) – Barrierefreiheit, Kennzahlen &amp; Audit-Log</title>
   <link rel="stylesheet" href="assets/style.css">
   <style>
     body.a11y-large-text { font-size: 1.12rem; }
@@ -111,7 +112,7 @@ if (!empty($a11y['reduced_motion'])) {
     <a class="brand-link" href="index.php">
       <span class="brand-mark" aria-hidden="true">M</span>
       <span>
-        Mosaic Kennzahlen &amp; A11y
+        Mosaic Kennzahlen &amp; A11y <span class="version-pill">v<?= ph($savedAppVersion) ?></span>
         <span class="brand-sub">Barrierefreiheit, Auswertungen &amp; Protokoll</span>
       </span>
     </a>
@@ -161,7 +162,7 @@ if (!empty($a11y['reduced_motion'])) {
     </section>
 
     <section class="surface">
-      <h2 style="margin:0 0 8px; font-size:1.25rem; color:var(--mosaic-plum);">Kennzahlen (Safe Space)</h2>
+      <h2 style="margin:0 0 8px; font-size:1.25rem; color:var(--mosaic-plum);">Kennzahlen (Safe Space · v<?= ph($savedAppVersion) ?>)</h2>
       <?php if (!$canInsights): ?>
         <p style="margin:0; color:var(--mosaic-muted); font-size:0.92rem;">
           Detaillierte Kennzahlen sind für angemeldete Team- oder Lehrkraft-Accounts mit der Berechtigung <code>dashboard.view</code> freigeschaltet.
@@ -224,5 +225,6 @@ if (!empty($a11y['reduced_motion'])) {
     </section>
   <?php endif; ?>
 </main>
+<?= mosaicRenderAutoSyncScript('api_sync.php', 15000, true) ?>
 </body>
 </html>

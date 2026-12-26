@@ -95,6 +95,7 @@ function resolveSocialImage(): ?string
 }
 
 $db = mosaicDb();
+$savedAppVersion = mosaicSyncAppVersion($db, MOSAIC_APP_VERSION);
 
 $metaRows = $db->query("SELECT `meta_key`, `meta_value` FROM `mosaic_meta`")->fetchAll();
 $metaMap = [];
@@ -189,7 +190,7 @@ if (!empty($a11y['reduced_motion'])) {
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title><?= h((string) $settings['site_title']) ?></title>
+  <title><?= h((string) $settings['site_title']) ?> (v<?= h($savedAppVersion) ?>)</title>
   <meta name="description" content="<?= h((string) $settings['hero_lead']) ?>">
   <meta property="og:title" content="<?= h((string) $settings['site_title']) ?>">
   <meta property="og:description" content="<?= h((string) $settings['hero_lead']) ?>">
@@ -237,7 +238,7 @@ if (!empty($a11y['reduced_motion'])) {
           <span class="brand-mark" aria-hidden="true">M</span>
         <?php endif; ?>
         <span>
-          <?= h((string) $settings['site_title']) ?>
+          <?= h((string) $settings['site_title']) ?> <span class="version-pill">v<?= h($savedAppVersion) ?></span>
           <span class="brand-sub"><?= h((string) $settings['school_line']) ?></span>
         </span>
       </a>
@@ -285,7 +286,7 @@ if (!empty($a11y['reduced_motion'])) {
 
   <section class="hero">
     <div class="hero-card">
-      <span class="hero-eyebrow"><?= h((string) $settings['hero_eyebrow']) ?></span>
+      <span class="hero-eyebrow"><?= h((string) $settings['hero_eyebrow']) ?> · v<?= h($savedAppVersion) ?></span>
       <h1><?= h((string) $settings['hero_title']) ?></h1>
       <p><?= h((string) $settings['hero_lead']) ?></p>
       <div style="display:flex; gap:10px; flex-wrap:wrap;">
@@ -299,7 +300,7 @@ if (!empty($a11y['reduced_motion'])) {
   <section id="kalender" class="section">
     <div class="section-head">
       <h2>Kalender &amp; Termine</h2>
-      <p>Kommende Treffen und Aktionen im Safe Space.</p>
+      <p>Kommende Treffen und Aktionen im Safe Space (automatisch aktuell).</p>
     </div>
 
     <div class="calendar-layout">
@@ -415,7 +416,7 @@ if (!empty($a11y['reduced_motion'])) {
 
 <footer class="site-footer">
   <div class="container footer-inner">
-    <span><?= h((string) $settings['legal_note']) ?></span>
+    <span><?= h((string) $settings['legal_note']) ?> · Version <?= h($savedAppVersion) ?></span>
     <div style="display:flex; gap:14px; flex-wrap:wrap;">
       <a href="mosaic_hub.php">Hilfe &amp; Hub</a>
       <a href="portal_insights.php">Barrierefreiheit &amp; Kennzahlen</a>
@@ -426,5 +427,6 @@ if (!empty($a11y['reduced_motion'])) {
     </div>
   </div>
 </footer>
+<?= mosaicRenderAutoSyncScript('api_sync.php', 15000, true) ?>
 </body>
 </html>

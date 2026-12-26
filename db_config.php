@@ -5,6 +5,7 @@ const MOSAIC_DATA_DIR = __DIR__ . '/data';
 const MOSAIC_CONFIG_FILE = MOSAIC_DATA_DIR . '/config.php';
 const MOSAIC_LEGACY_CONTENT_FILE = MOSAIC_DATA_DIR . '/content.json';
 const MOSAIC_LATEST_SCHEMA_VERSION = 5;
+const MOSAIC_APP_VERSION = '1.2.0';
 
 function mosaicSendSecurityHeaders(): void
 {
@@ -204,6 +205,152 @@ function mosaicSetSchemaVersion(PDO $db, int $version): void
          ON DUPLICATE KEY UPDATE `meta_value` = VALUES(`meta_value`)"
     );
     $stmt->execute([':v' => (string) $version]);
+}
+
+function mosaicGetSavedAppVersion(PDO $db): string
+{
+    $stmt = $db->prepare("SELECT `meta_value` FROM `mosaic_meta` WHERE `meta_key` = 'app_version' LIMIT 1");
+    $stmt->execute();
+    $val = $stmt->fetchColumn();
+    if (!is_string($val) || trim($val) === '') {
+        return MOSAIC_APP_VERSION;
+    }
+    $decoded = json_decode($val, true);
+    if (is_array($decoded) && !empty($decoded['version'])) {
+        return (string) $decoded['version'];
+    }
+    return trim($val, "\" \t\n\r");
+}
+
+function mosaicSyncAppVersion(PDO $db, string $version = MOSAIC_APP_VERSION): string
+{
+    $ver = trim($version) !== '' ? trim($version) : MOSAIC_APP_VERSION;
+    $payload = json_encode([
+        'version' => $ver,
+        'schema_version' => MOSAIC_LATEST_SCHEMA_VERSION,
+        'updated_at' => date('c'),
+    ], JSON_UNESCAPED_UNICODE);
+
+    $stmt = $db->prepare(
+        "INSERT INTO `mosaic_meta` (`meta_key`, `meta_value`) VALUES ('app_version', :v)
+         ON DUPLICATE KEY UPDATE `meta_value` = VALUES(`meta_value`)"
+    );
+    $stmt->execute([':v' => $payload !== false ? $payload : $ver]);
+
+    $sStmt = $db->prepare("SELECT `meta_value` FROM `mosaic_meta` WHERE `meta_key` = 'settings' LIMIT 1");
+    $sStmt->execute();
+    $rawSettings = $sStmt->fetchColumn();
+    if (is_string($rawSettings) && $rawSettings !== '') {
+        $dec = json_decode($rawSettings, true);
+        if (is_array($dec) && (($dec['app_version'] ?? '') !== $ver)) {
+            $dec['app_version'] = $ver;
+            $uStmt = $db->prepare("UPDATE `mosaic_meta` SET `meta_value` = :v WHERE `meta_key` = 'settings'");
+            $uStmt->execute([':v' => json_encode($dec, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE) ?: $rawSettings]);
+        }
+    }
+
+    return $ver;
+}
+
+function mosaicGetDataFingerprint(PDO $db): string
+{
+    $parts = [
+        MOSAIC_APP_VERSION,
+        (string) mosaicGetSchemaVersion($db),
+    ];
+
+    $queries = [
+        "SELECT COALESCE(GROUP_CONCAT(CONCAT(`meta_key`, ':', MD5(`meta_value`)) ORDER BY `meta_key` SEPARATOR '|'), '') FROM `mosaic_meta`",
+        "SELECT CONCAT(COUNT(*), ':', COALESCE(MAX(`id`), '')) FROM `mosaic_events`",
+        "SELECT CONCAT(COUNT(*), ':', COALESCE(MAX(`id`), ''), ':', COALESCE(SUM(`visible`), 0)) FROM `mosaic_slides`",
+        "SELECT CONCAT(COUNT(*), ':', COALESCE(MAX(`id`), ''), ':', COALESCE(SUM(`visible`), 0)) FROM `mosaic_blocks`",
+        "SELECT CONCAT(COUNT(*), ':', COALESCE(MAX(`id`), '')) FROM `mosaic_break_duty`",
+        "SELECT CONCAT(COUNT(*), ':', COALESCE(MAX(`id`), '')) FROM `mosaic_classbook_entries`",
+        "SELECT CONCAT(COUNT(*), ':', COALESCE(MAX(`id`), '')) FROM `mosaic_students`",
+        "SELECT CONCAT(COUNT(*), ':', COALESCE(MAX(`id`), '')) FROM `mosaic_classes`",
+        "SELECT CONCAT(COUNT(*), ':', COALESCE(MAX(`id`), '')) FROM `mosaic_tasks`",
+        "SELECT CONCAT(COUNT(*), ':', COALESCE(MAX(`id`), '')) FROM `mosaic_messages`",
+        "SELECT CONCAT(COUNT(*), ':', COALESCE(MAX(`id`), '')) FROM `mosaic_room_bookings`",
+        "SELECT CONCAT(COUNT(*), ':', COALESCE(MAX(`id`), '')) FROM `mosaic_support_requests`",
+    ];
+
+    foreach ($queries as $sql) {
+        try {
+            $parts[] = (string) $db->query($sql)->fetchColumn();
+        } catch (Throwable $e) {
+            $parts[] = 'err';
+        }
+    }
+
+    return sha1(implode('||', $parts));
+}
+
+function mosaicRenderAutoSyncScript(string $pollUrl = 'api_sync.php', int $intervalMs = 15000, bool $autoReload = true): string
+{
+    $verEsc = htmlspecialchars(MOSAIC_APP_VERSION, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+    $urlJson = json_encode($pollUrl, JSON_UNESCAPED_SLASHES | JSON_HEX_TAG);
+    $ms = max(5000, min(120000, $intervalMs));
+    $reloadBool = $autoReload ? 'true' : 'false';
+
+    return <<<HTML
+<script>
+(function () {
+  const POLL_URL = {$urlJson};
+  const INTERVAL_MS = {$ms};
+  const AUTO_RELOAD = {$reloadBool};
+  const CLIENT_VERSION = "{$verEsc}";
+  let lastFingerprint = null;
+  let syncing = false;
+
+  async function checkUpdates(forceReloadIfChanged) {
+    if (syncing || document.hidden) return;
+    syncing = true;
+    try {
+      const sep = POLL_URL.includes('?') ? '&' : '?';
+      const res = await fetch(POLL_URL + sep + '_t=' + Date.now(), {
+        cache: 'no-store',
+        credentials: 'same-origin',
+        headers: { 'Accept': 'application/json' }
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (!data || !data.ok) return;
+
+      const fp = String(data.fingerprint || '');
+      const srvVer = String(data.app_version || CLIENT_VERSION);
+
+      if (lastFingerprint === null) {
+        lastFingerprint = fp;
+        return;
+      }
+
+      if (fp !== lastFingerprint || srvVer !== CLIENT_VERSION) {
+        lastFingerprint = fp;
+        window.dispatchEvent(new CustomEvent('mosaic:data-updated', { detail: data }));
+        if (AUTO_RELOAD || forceReloadIfChanged) {
+          window.location.reload();
+        }
+      }
+    } catch (err) {
+      // Stiller Fallback bei Netzwerkunterbrechung
+    } finally {
+      syncing = false;
+    }
+  }
+
+  checkUpdates(false);
+  setInterval(function () {
+    checkUpdates(false);
+  }, INTERVAL_MS);
+
+  document.addEventListener('visibilitychange', function () {
+    if (!document.hidden) {
+      checkUpdates(false);
+    }
+  });
+})();
+</script>
+HTML;
 }
 
 function mosaicHasColumn(PDO $db, string $table, string $column): bool
@@ -693,6 +840,8 @@ function runMosaicMigrations(PDO $db): void
         mosaicSetSchemaVersion($db, 5);
         $current = 5;
     }
+
+    mosaicSyncAppVersion($db, MOSAIC_APP_VERSION);
 }
 
 function mosaicHasPermission(PDO $db, string $username, string $permKey): bool
@@ -757,15 +906,6 @@ function mosaicNormalizeToken(string $val): string
     return trim(preg_replace('/\s+/', ' ', $s) ?? $s);
 }
 
-/**
- * Ordnet Freitext-Namen/Kürzel (z. B. "felix", "felix g", "Felix G", "Felix Greis")
- * gegen die Schülerliste zu.
- *
- * Rückgabe:
- * - resolved_student_ids: array<string>
- * - matched_labels: array<string>
- * - ambiguous_groups: array<int, array{query: string, candidates: array<int, array<string, mixed>>}>
- */
 function mosaicResolveStudentMentions(array $rawTokens, array $students): array
 {
     $normStudents = [];
@@ -815,7 +955,6 @@ function mosaicResolveStudentMentions(array $rawTokens, array $students): array
             continue;
         }
 
-        // 1. Exakter voller Name ("felix greis")
         $exactFull = array_values(array_filter(
             $normStudents,
             static fn(array $s): bool => $s['n_full'] !== '' && $s['n_full'] === $q
@@ -831,7 +970,6 @@ function mosaicResolveStudentMentions(array $rawTokens, array $students): array
             continue;
         }
 
-        // 2. Vorname + Nachnamen-Initiale ("felix g") oder umgekehrt
         $parts = explode(' ', $q);
         if (count($parts) === 2) {
             [$p0, $p1] = $parts;
@@ -862,7 +1000,6 @@ function mosaicResolveStudentMentions(array $rawTokens, array $students): array
             }
         }
 
-        // 3. Einzelner Vor- oder Nachname ("felix")
         if (count($parts) === 1) {
             $singleMatches = array_values(array_filter(
                 $normStudents,
@@ -881,7 +1018,6 @@ function mosaicResolveStudentMentions(array $rawTokens, array $students): array
             }
         }
 
-        // Unbekannter / freier Eintrag bleibt als Label erhalten
         $matchedLabels['free_' . md5($q)] = $qOrig;
     }
 
@@ -929,10 +1065,17 @@ function ensureMosaicSchema(): void
         }
     }
 
-    $metaCount = (int) $db->query("SELECT COUNT(*) FROM `mosaic_meta` WHERE `meta_key` != 'schema_version'")->fetchColumn();
+    $metaCount = (int) $db->query("SELECT COUNT(*) FROM `mosaic_meta` WHERE `meta_key` NOT IN ('schema_version', 'app_version')")->fetchColumn();
     if ($metaCount === 0) {
         $defaultsMeta = [
             'announcement' => json_encode($defaultAnnouncement, JSON_UNESCAPED_UNICODE),
+            'display_config' => json_encode([
+                'layout' => 'split',
+                'audience' => 'all',
+                'auto_rotate' => true,
+                'ticker_enabled' => true,
+                'ticker_speed' => 24,
+            ], JSON_UNESCAPED_UNICODE),
             'settings' => json_encode([
                 'site_title' => 'Mosaic – Safe Space',
                 'school_line' => 'Carl-Krämer-Realschule Hilchenbach',
@@ -941,6 +1084,7 @@ function ensureMosaicSchema(): void
                 'hero_lead' => 'Im Mosaic findest du Ruhe, offene Ohren, vertraulichen Austausch und gemeinsame Aktionen – respektvoll und ohne Druck.',
                 'accent_primary' => '#6e1d36',
                 'accent_secondary' => '#36163b',
+                'app_version' => MOSAIC_APP_VERSION,
                 'legal_note' => 'Impressum & Datenschutz – Schulprojekt Mosaic (Carl-Krämer-Realschule Hilchenbach).',
             ], JSON_UNESCAPED_UNICODE),
         ];
@@ -948,7 +1092,21 @@ function ensureMosaicSchema(): void
         foreach ($defaultsMeta as $k => $v) {
             $stmt->execute([':k' => $k, ':v' => $v]);
         }
+    } else {
+        $db->prepare(
+            "INSERT IGNORE INTO `mosaic_meta` (`meta_key`, `meta_value`) VALUES ('display_config', :v)"
+        )->execute([
+            ':v' => json_encode([
+                'layout' => 'split',
+                'audience' => 'all',
+                'auto_rotate' => true,
+                'ticker_enabled' => true,
+                'ticker_speed' => 24,
+            ], JSON_UNESCAPED_UNICODE),
+        ]);
     }
+
+    mosaicSyncAppVersion($db, MOSAIC_APP_VERSION);
 
     $eventCount = (int) $db->query("SELECT COUNT(*) FROM `mosaic_events`")->fetchColumn();
     if ($eventCount === 0 && !empty($defaultEvents)) {
@@ -1150,7 +1308,7 @@ function renderMosaicSetupPage(
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Mosaic – Automatische Ersteinrichtung</title>
+  <title>Mosaic v<?= $esc(MOSAIC_APP_VERSION) ?> – Automatische Ersteinrichtung</title>
   <link rel="stylesheet" href="assets/style.css">
   <style>
     .setup-wrap { max-width: 560px; margin: 48px auto; }
@@ -1169,7 +1327,7 @@ function renderMosaicSetupPage(
 <body>
 <main class="container setup-wrap">
   <div class="surface">
-    <span class="tag">Erststart</span>
+    <span class="tag">Erststart · v<?= $esc(MOSAIC_APP_VERSION) ?></span>
     <h1 style="margin:10px 0 6px; color:var(--mosaic-plum); font-size:1.5rem;">Mosaic automatisch einrichten</h1>
     <p style="margin:0 0 18px; color:var(--mosaic-muted); font-size:0.94rem;">
       Beim ersten Start legt PHP die Konfiguration, Tabellen und Standardinhalte automatisch an.

@@ -57,6 +57,7 @@ function resolveDefaultSchoolLogo(): ?string
 }
 
 $db = mosaicDb();
+$savedAppVersion = mosaicSyncAppVersion($db, MOSAIC_APP_VERSION);
 
 $metaRows = $db->query("SELECT `meta_key`, `meta_value` FROM `mosaic_meta`")->fetchAll();
 $metaMap = [];
@@ -76,6 +77,14 @@ $settings = array_merge([
     'school_logo_path' => resolveDefaultSchoolLogo() ?? '',
     'school_logo_label' => 'Schule',
 ], $metaMap['settings'] ?? []);
+
+$displayConfig = array_merge([
+    'layout' => 'split',
+    'audience' => 'all',
+    'auto_rotate' => true,
+    'ticker_enabled' => true,
+    'ticker_speed' => 24,
+], $metaMap['display_config'] ?? []);
 
 $logoMode = in_array((string) ($settings['logo_mode'] ?? 'both'), ['both', 'own', 'school', 'none'], true)
     ? (string) $settings['logo_mode']
@@ -100,28 +109,17 @@ if ($hasAnnouncement) {
     $tickerText = ($tTitle !== '' ? $tTitle . ': ' : '') . $tBody;
 }
 
-$tickerParam = $_GET['ticker'] ?? null;
-$initialTickerEnabled = $tickerParam === null ? null : ($tickerParam !== '0' && strtolower((string) $tickerParam) !== 'false');
-
-$tickerSpeedParam = isset($_GET['ticker_speed']) && is_numeric($_GET['ticker_speed'])
-    ? max(6, min(120, (int) $_GET['ticker_speed']))
-    : null;
-
-$audience = strtolower((string) ($_GET['audience'] ?? 'all'));
-if (!in_array($audience, ['all', 'public', 'teachers'], true)) {
-    $audience = 'all';
-}
-
-$layout = strtolower((string) ($_GET['layout'] ?? 'split'));
-if (!in_array($layout, ['split', 'grid'], true)) {
-    $layout = 'split';
-}
-
-$autoRotateParam = $_GET['autorotate'] ?? null;
-$initialAutoRotate = $autoRotateParam === null ? null : ($autoRotateParam !== '0' && strtolower((string) $autoRotateParam) !== 'false');
+$tickerEnabled = !empty($displayConfig['ticker_enabled']);
+$tickerSpeedSec = max(6, min(120, (int) ($displayConfig['ticker_speed'] ?? 24)));
+$audience = in_array(strtolower((string) ($displayConfig['audience'] ?? 'all')), ['all', 'public', 'teachers'], true)
+    ? strtolower((string) $displayConfig['audience'])
+    : 'all';
+$layout = in_array(strtolower((string) ($displayConfig['layout'] ?? 'split')), ['split', 'grid'], true)
+    ? strtolower((string) $displayConfig['layout'])
+    : 'split';
+$autoRotate = !empty($displayConfig['auto_rotate']);
 
 $sql = "SELECT * FROM `mosaic_slides` WHERE `visible` = 1";
-$params = [];
 if ($audience === 'public') {
     $sql .= " AND `audience` IN ('both', 'public')";
 } elseif ($audience === 'teachers') {
@@ -130,7 +128,7 @@ if ($audience === 'public') {
 $sql .= " ORDER BY `sort_order` ASC, `id` ASC";
 
 $stmt = $db->prepare($sql);
-$stmt->execute($params);
+$stmt->execute();
 $slides = $stmt->fetchAll();
 
 $evStmt = $db->prepare(
@@ -147,34 +145,22 @@ $p1 = preg_match('/^#[0-9a-fA-F]{6}$/', (string) $settings['accent_primary']) ? 
 $p2 = preg_match('/^#[0-9a-fA-F]{6}$/', (string) $settings['accent_secondary']) ? (string) $settings['accent_secondary'] : '#36163b';
 
 $weekdaysDe = [
-    1 => 'Montag',
-    2 => 'Dienstag',
-    3 => 'Mittwoch',
-    4 => 'Donnerstag',
-    5 => 'Freitag',
-    6 => 'Samstag',
-    7 => 'Sonntag',
+    1 => 'Montag', 2 => 'Dienstag', 3 => 'Mittwoch', 4 => 'Donnerstag',
+    5 => 'Freitag', 6 => 'Samstag', 7 => 'Sonntag',
 ];
 $monthsDe = [
-    1 => 'Januar',
-    2 => 'Februar',
-    3 => 'März',
-    4 => 'April',
-    5 => 'Mai',
-    6 => 'Juni',
-    7 => 'Juli',
-    8 => 'August',
-    9 => 'September',
-    10 => 'Oktober',
-    11 => 'November',
-    12 => 'Dezember',
+    1 => 'Januar', 2 => 'Februar', 3 => 'März', 4 => 'April',
+    5 => 'Mai', 6 => 'Juni', 7 => 'Juli', 8 => 'August',
+    9 => 'September', 10 => 'Oktober', 11 => 'November', 12 => 'Dezember',
 ];
 $nowTs = time();
-$initialWeekday = $weekdaysDe[(int) date('N', $nowTs)] ?? '';
-$initialDay = (int) date('j', $nowTs);
-$initialMonth = $monthsDe[(int) date('n', $nowTs)] ?? '';
-$initialYear = date('Y', $nowTs);
-$initialFullDate = sprintf('%s, %d. %s %s', $initialWeekday, $initialDay, $initialMonth, $initialYear);
+$initialFullDate = sprintf(
+    '%s, %d. %s %s',
+    $weekdaysDe[(int) date('N', $nowTs)] ?? '',
+    (int) date('j', $nowTs),
+    $monthsDe[(int) date('n', $nowTs)] ?? '',
+    date('Y', $nowTs)
+);
 $initialClockSec = date('H:i:s', $nowTs);
 
 $slidesPayload = [];
@@ -195,13 +181,13 @@ foreach ($slides as $sl) {
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Monitor-Board – <?= dh((string) $settings['site_title']) ?></title>
+  <title>Monitor-Board – <?= dh((string) $settings['site_title']) ?> (v<?= dh($savedAppVersion) ?>)</title>
   <link rel="stylesheet" href="assets/style.css">
   <style>
     :root {
       --mosaic-wine: <?= dh($p1) ?>;
       --mosaic-plum: <?= dh($p2) ?>;
-      --ticker-duration: 24s;
+      --ticker-duration: <?= (int) $tickerSpeedSec ?>s;
     }
     body.kiosk-body {
       position: relative;
@@ -295,13 +281,13 @@ foreach ($slides as $sl) {
       text-align: right;
     }
     .kiosk-clock-sec {
-      font-size: 1.05rem;
+      font-size: 1.15rem;
       font-weight: 800;
       font-variant-numeric: tabular-nums;
       letter-spacing: 0.02em;
     }
     .kiosk-full-date {
-      font-size: 0.78rem;
+      font-size: 0.8rem;
       opacity: 0.9;
       white-space: nowrap;
     }
@@ -378,10 +364,6 @@ foreach ($slides as $sl) {
     .kiosk-ev {
       border-bottom: 1px solid rgba(255,255,255,0.12);
       padding: 10px 0;
-      transition: transform 0.2s ease;
-    }
-    .kiosk-ev:hover {
-      transform: translateX(3px);
     }
     .kiosk-ev:last-child { border-bottom: none; }
     .kiosk-grid {
@@ -441,52 +423,12 @@ foreach ($slides as $sl) {
       color: #ffffff;
       animation: dbTickerScroll var(--ticker-duration, 24s) linear infinite;
     }
-    .kiosk-ticker-bar:hover .kiosk-ticker-track {
-      animation-play-state: paused;
-    }
     @keyframes dbTickerScroll {
       0% { transform: translateX(0); }
       100% { transform: translateX(-100%); }
     }
     .kiosk-footer-meta {
       padding: 10px 0;
-    }
-    .chip-link,
-    .chip-select {
-      color: #fff;
-      text-decoration: none;
-      font-size: 0.82rem;
-      padding: 5px 10px;
-      border-radius: 999px;
-      border: 1px solid rgba(255,255,255,0.28);
-      white-space: nowrap;
-      background: rgba(0, 0, 0, 0.18);
-      transition: background-color 0.16s ease, color 0.16s ease;
-    }
-    .chip-select {
-      cursor: pointer;
-      font-family: inherit;
-    }
-    .chip-select option {
-      background: #1d1026;
-      color: #fff;
-    }
-    .chip-link.is-active {
-      background: #fff;
-      color: var(--mosaic-plum);
-      font-weight: 700;
-    }
-    .slide-nav-btn {
-      background: rgba(255,255,255,0.1);
-      color: #fff;
-      border: 1px solid rgba(255,255,255,0.26);
-      border-radius: 8px;
-      padding: 4px 10px;
-      font-size: 0.84rem;
-      cursor: pointer;
-    }
-    .slide-nav-btn:hover {
-      background: rgba(255,255,255,0.2);
     }
     @media (prefers-reduced-motion: reduce) {
       .kiosk-orb,
@@ -528,32 +470,13 @@ foreach ($slides as $sl) {
       <?php endif; ?>
       <div style="min-width:0;">
         <strong><?= dh((string) $settings['site_title']) ?> – Monitor-Board</strong>
-        <span class="brand-sub" style="color:rgba(255,255,255,0.82);"><?= dh((string) $settings['school_line']) ?></span>
+        <span class="brand-sub" style="color:rgba(255,255,255,0.82);"><?= dh((string) $settings['school_line']) ?> · v<?= dh($savedAppVersion) ?></span>
       </div>
     </div>
-    <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
-      <a class="chip-link <?= $layout === 'split' ? 'is-active' : '' ?>" href="?audience=<?= dh($audience) ?>&amp;layout=split">Rotation</a>
-      <a class="chip-link <?= $layout === 'grid' ? 'is-active' : '' ?>" href="?audience=<?= dh($audience) ?>&amp;layout=grid">Alle Folien</a>
-      <a class="chip-link <?= $audience === 'all' ? 'is-active' : '' ?>" href="?audience=all&amp;layout=<?= dh($layout) ?>">Alle</a>
-      <a class="chip-link <?= $audience === 'public' ? 'is-active' : '' ?>" href="?audience=public&amp;layout=<?= dh($layout) ?>">Öffentlich</a>
-      <a class="chip-link <?= $audience === 'teachers' ? 'is-active' : '' ?>" href="?audience=teachers&amp;layout=<?= dh($layout) ?>">Lehrer</a>
-      <?php if ($layout === 'split'): ?>
-        <button id="toggleAutoRotateBtn" class="chip-link" style="background:transparent; cursor:pointer;" type="button">Auto-Rotation: An</button>
-      <?php endif; ?>
-      <?php if ($hasAnnouncement): ?>
-        <button id="toggleTickerBtn" class="chip-link" style="background:transparent; cursor:pointer;" type="button">Lauftext: An</button>
-        <label for="tickerSpeedSelect" class="sr-only" style="position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0,0,0,0);">Lauftext-Geschwindigkeit</label>
-        <select id="tickerSpeedSelect" class="chip-select" title="Lauftext-Geschwindigkeit">
-          <option value="40">Lauftext: Langsam</option>
-          <option value="24" selected>Lauftext: Normal</option>
-          <option value="15">Lauftext: Schneller</option>
-          <option value="9">Lauftext: Sehr schnell</option>
-        </select>
-      <?php endif; ?>
-      <div class="kiosk-datetime" aria-live="off">
-        <strong id="kioskClock" class="kiosk-clock-sec"><?= dh($initialClockSec) ?></strong>
-        <span id="kioskFullDate" class="kiosk-full-date"><?= dh($initialFullDate) ?></span>
-      </div>
+
+    <div class="kiosk-datetime" aria-live="off">
+      <strong id="kioskClock" class="kiosk-clock-sec"><?= dh($initialClockSec) ?></strong>
+      <span id="kioskFullDate" class="kiosk-full-date"><?= dh($initialFullDate) ?></span>
     </div>
   </div>
 </header>
@@ -564,7 +487,7 @@ foreach ($slides as $sl) {
       <div>
         <span class="tag">Hinweis</span>
         <h1 style="margin:12px 0 8px;">Aktuell keine aktiven Folien</h1>
-        <p style="opacity:0.85;">Im Team-Studio unter <strong>Monitor-Board</strong> können Folien angelegt und aktiviert werden.</p>
+        <p style="opacity:0.85;">Im Team-Studio unter <strong>Monitor-Board</strong> können Folien und Anzeigeeinstellungen gepflegt werden.</p>
       </div>
     </div>
   <?php elseif ($layout === 'grid'): ?>
@@ -582,7 +505,7 @@ foreach ($slides as $sl) {
             <?php endif; ?>
           </div>
           <div style="margin-top:14px; font-size:0.8rem; opacity:0.7;">
-            Zielgruppe: <?= dh($sl['audience']) ?> · <?= (int) $sl['duration'] ?>s
+            <?= (int) $sl['duration'] ?>s
           </div>
         </article>
       <?php endforeach; ?>
@@ -606,13 +529,7 @@ foreach ($slides as $sl) {
       <div>
         <div style="display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap; margin-top:20px; font-size:0.85rem; opacity:0.82;">
           <span id="slideCounter">Folie 1 von <?= count($slidesPayload) ?></span>
-          <div style="display:flex; align-items:center; gap:8px;">
-            <?php if (count($slidesPayload) > 1): ?>
-              <button id="prevSlideBtn" class="slide-nav-btn" type="button" aria-label="Vorherige Folie">← Zurück</button>
-              <button id="nextSlideBtn" class="slide-nav-btn" type="button" aria-label="Nächste Folie">Weiter →</button>
-            <?php endif; ?>
-            <span id="slideStatus">Automatische Rotation aktiv</span>
-          </div>
+          <span id="slideStatus"><?= $autoRotate ? 'Automatische Rotation aktiv' : 'Rotation pausiert' ?></span>
         </div>
         <div class="kiosk-progress" aria-hidden="true">
           <div id="kioskProgressBar" class="kiosk-progress-bar"></div>
@@ -643,7 +560,7 @@ foreach ($slides as $sl) {
 </main>
 
 <footer class="kiosk-footer">
-  <?php if ($hasAnnouncement):
+  <?php if ($hasAnnouncement && $tickerEnabled):
       $annLevel = in_array($announcement['level'] ?? 'info', ['info', 'warning', 'urgent'], true)
           ? (string) $announcement['level']
           : 'info';
@@ -660,8 +577,8 @@ foreach ($slides as $sl) {
     </div>
   <?php endif; ?>
   <div class="container footer-inner kiosk-footer-meta" style="color:rgba(255,255,255,0.85);">
-    <span><?= dh((string) $settings['site_title']) ?> · <?= dh((string) $settings['school_line']) ?></span>
-    <a style="color:#fff;" href="index.php">Zur Startseite</a>
+    <span><?= dh((string) $settings['site_title']) ?> · <?= dh((string) $settings['school_line']) ?> · v<?= dh($savedAppVersion) ?></span>
+    <a style="color:#fff;" href="index.php">Startseite</a>
   </div>
 </footer>
 
@@ -696,130 +613,20 @@ foreach ($slides as $sl) {
   tickClock();
   setInterval(tickClock, 1000);
 
-  setInterval(function () {
-    window.location.reload();
-  }, 90000);
-
-  const tickerBar = document.getElementById('kioskTickerBar');
-  const tickerTrack = document.getElementById('kioskTickerTrack');
-  const toggleTickerBtn = document.getElementById('toggleTickerBtn');
-  const tickerSpeedSelect = document.getElementById('tickerSpeedSelect');
-
-  if (tickerBar) {
-    const TICKER_ENABLED_KEY = 'mosaic_kiosk_ticker_enabled';
-    const TICKER_SPEED_KEY = 'mosaic_kiosk_ticker_speed';
-    const tickerUrlOverride = <?= $initialTickerEnabled === null ? 'null' : ($initialTickerEnabled ? 'true' : 'false') ?>;
-    const speedUrlOverride = <?= $tickerSpeedParam === null ? 'null' : (int) $tickerSpeedParam ?>;
-
-    let tickerEnabled = true;
-    if (tickerUrlOverride !== null) {
-      tickerEnabled = tickerUrlOverride;
-      try { localStorage.setItem(TICKER_ENABLED_KEY, tickerEnabled ? '1' : '0'); } catch (e) {}
-    } else {
-      try {
-        if (localStorage.getItem(TICKER_ENABLED_KEY) === '0') tickerEnabled = false;
-      } catch (e) {}
-    }
-
-    let tickerSpeedSec = 24;
-    if (speedUrlOverride !== null) {
-      tickerSpeedSec = speedUrlOverride;
-      try { localStorage.setItem(TICKER_SPEED_KEY, String(tickerSpeedSec)); } catch (e) {}
-    } else {
-      try {
-        const savedSpeed = Number(localStorage.getItem(TICKER_SPEED_KEY) || '');
-        if (savedSpeed >= 6 && savedSpeed <= 120) tickerSpeedSec = savedSpeed;
-      } catch (e) {}
-    }
-
-    function applyTickerState() {
-      tickerBar.style.display = tickerEnabled ? '' : 'none';
-      if (toggleTickerBtn) {
-        toggleTickerBtn.textContent = tickerEnabled ? 'Lauftext: An' : 'Lauftext: Aus';
-        toggleTickerBtn.classList.toggle('is-active', !tickerEnabled);
-      }
-      if (tickerSpeedSelect) {
-        const opts = Array.from(tickerSpeedSelect.options).map((o) => Number(o.value));
-        let closest = opts[1] || 24;
-        let bestDiff = Infinity;
-        for (const v of opts) {
-          const diff = Math.abs(v - tickerSpeedSec);
-          if (diff < bestDiff) {
-            bestDiff = diff;
-            closest = v;
-          }
-        }
-        tickerSpeedSelect.value = String(closest);
-      }
-      if (tickerTrack) {
-        tickerTrack.style.setProperty('--ticker-duration', tickerSpeedSec + 's');
-      }
-    }
-
-    if (toggleTickerBtn) {
-      toggleTickerBtn.addEventListener('click', function () {
-        tickerEnabled = !tickerEnabled;
-        try { localStorage.setItem(TICKER_ENABLED_KEY, tickerEnabled ? '1' : '0'); } catch (e) {}
-        applyTickerState();
-      });
-    }
-
-    if (tickerSpeedSelect) {
-      tickerSpeedSelect.addEventListener('change', function () {
-        const val = Number(tickerSpeedSelect.value);
-        if (val >= 6 && val <= 120) {
-          tickerSpeedSec = val;
-          try { localStorage.setItem(TICKER_SPEED_KEY, String(tickerSpeedSec)); } catch (e) {}
-          applyTickerState();
-        }
-      });
-    }
-
-    applyTickerState();
-  }
-
   const slides = <?= json_encode($slidesPayload, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG) ?>;
   const isSplit = <?= $layout === 'split' ? 'true' : 'false' ?>;
+  const autoRotate = <?= $autoRotate ? 'true' : 'false' ?>;
   if (!isSplit || !Array.isArray(slides) || slides.length <= 1) return;
-
-  const STORAGE_KEY = 'mosaic_kiosk_autorotate';
-  const urlOverride = <?= $initialAutoRotate === null ? 'null' : ($initialAutoRotate ? 'true' : 'false') ?>;
-
-  let autoRotate = true;
-  if (urlOverride !== null) {
-    autoRotate = urlOverride;
-    try { localStorage.setItem(STORAGE_KEY, autoRotate ? '1' : '0'); } catch (e) {}
-  } else {
-    try {
-      const saved = localStorage.getItem(STORAGE_KEY);
-      if (saved === '0') autoRotate = false;
-    } catch (e) {}
-  }
 
   let idx = 0;
   let timer = null;
-
   const stageEl = document.getElementById('slideStage');
   const badgeEl = document.getElementById('slideBadge');
   const titleEl = document.getElementById('slideTitle');
   const imgEl = document.getElementById('slideImage');
   const bodyEl = document.getElementById('slideBody');
   const counterEl = document.getElementById('slideCounter');
-  const statusEl = document.getElementById('slideStatus');
   const progressBar = document.getElementById('kioskProgressBar');
-  const toggleBtn = document.getElementById('toggleAutoRotateBtn');
-  const prevBtn = document.getElementById('prevSlideBtn');
-  const nextBtn = document.getElementById('nextSlideBtn');
-
-  function updateAutoRotateUI() {
-    if (toggleBtn) {
-      toggleBtn.textContent = autoRotate ? 'Auto-Rotation: An' : 'Auto-Rotation: Aus';
-      toggleBtn.classList.toggle('is-active', !autoRotate);
-    }
-    if (statusEl) {
-      statusEl.textContent = autoRotate ? 'Automatische Rotation aktiv' : 'Automatische Rotation aus';
-    }
-  }
 
   function animateProgress(durMs) {
     if (!progressBar) return;
@@ -867,34 +674,9 @@ foreach ($slides as $sl) {
     }, durMs);
   }
 
-  if (toggleBtn) {
-    toggleBtn.addEventListener('click', function () {
-      autoRotate = !autoRotate;
-      try { localStorage.setItem(STORAGE_KEY, autoRotate ? '1' : '0'); } catch (e) {}
-      updateAutoRotateUI();
-      scheduleNext();
-    });
-  }
-
-  if (prevBtn) {
-    prevBtn.addEventListener('click', function () {
-      idx = (idx - 1 + slides.length) % slides.length;
-      renderSlide(idx);
-      scheduleNext();
-    });
-  }
-
-  if (nextBtn) {
-    nextBtn.addEventListener('click', function () {
-      idx = (idx + 1) % slides.length;
-      renderSlide(idx);
-      scheduleNext();
-    });
-  }
-
-  updateAutoRotateUI();
   scheduleNext();
 })();
 </script>
+<?= mosaicRenderAutoSyncScript('api_sync.php', 12000, true) ?>
 </body>
 </html>
